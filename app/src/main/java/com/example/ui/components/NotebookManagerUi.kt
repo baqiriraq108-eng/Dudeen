@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -343,62 +344,11 @@ fun UnifiedSegmentedPillBar(
     palette: NotebookDialogPalette,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = CircleShape,
-        color = palette.pillTrackSurface,
-        border = BorderStroke(1.dp, palette.pillTrackBorder)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            items.forEach { item ->
-                val isSelected = item.id == selectedId
-                val bgColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                val borderStroke = BorderStroke(
-                    width = 1.dp,
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                    } else {
-                        Color.Transparent
-                    }
-                )
-                val iconTint = if (isSelected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-
-                Surface(
-                    onClick = { onSelect(item.id) },
-                    shape = CircleShape,
-                    color = bgColor,
-                    border = borderStroke,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 52.dp)
-                        .testTag(item.testTag)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                            contentDescription = item.label,
-                            tint = iconTint,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
-            }
-        }
+    FrostedSegments(items.size, items.indexOfFirst { it.id == selectedId }, { onSelect(items[it].id) },
+        modifier, tag = { items[it].testTag }) { index, active ->
+        val item = items[index]
+        Icon(if (active) item.selectedIcon else item.unselectedIcon, item.label,
+            Modifier.size(26.dp), tint = if (active) palette.pillSelectedContent else palette.pillUnselectedContent)
     }
 }
 
@@ -472,13 +422,14 @@ fun NotebookManagerDialog(
             onDismissRequest = onDismiss,
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
+            com.example.ui.theme.FrostedWindowBackdrop()
             CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth(0.95f)
                         .heightIn(max = maxDialogHeight)
                         .testTag("notebook_manager_dialog"),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = ControlMetrics.panel,
                     colors = CardDefaults.cardColors(containerColor = palette.dialogSurface),
                     border = BorderStroke(palette.dialogBorderWidth, palette.dialogBorder)
                 ) {
@@ -664,7 +615,7 @@ fun NotebookManagerDialog(
         CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
             AlertDialog(
                 onDismissRequest = { notebookToRename = null },
-                shape = RoundedCornerShape(16.dp),
+                shape = ControlMetrics.dialog,
                 containerColor = palette.dialogSurface,
                 title = {
                     Text(
@@ -678,6 +629,7 @@ fun NotebookManagerDialog(
                 },
                 text = {
                     OutlinedTextField(
+                        shape = ControlMetrics.shape,
                         value = newTitle,
                         onValueChange = { newTitle = it },
                         label = {
@@ -723,7 +675,7 @@ fun NotebookManagerDialog(
         CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
             AlertDialog(
                 onDismissRequest = { notebookToDelete = null },
-                shape = RoundedCornerShape(16.dp),
+                shape = ControlMetrics.dialog,
                 containerColor = palette.dialogSurface,
                 title = {
                     Text(
@@ -764,7 +716,7 @@ fun NotebookManagerDialog(
         CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
             AlertDialog(
                 onDismissRequest = { folderToSetPrimary = null },
-                shape = RoundedCornerShape(16.dp),
+                shape = ControlMetrics.dialog,
                 containerColor = palette.dialogSurface,
                 title = {
                     Text(
@@ -805,7 +757,7 @@ fun NotebookManagerDialog(
         CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
             AlertDialog(
                 onDismissRequest = { backupToPromote = null },
-                shape = RoundedCornerShape(16.dp),
+                shape = ControlMetrics.dialog,
                 containerColor = palette.dialogSurface,
                 icon = {
                     Box(
@@ -867,7 +819,7 @@ fun NotebookManagerDialog(
         CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
             AlertDialog(
                 onDismissRequest = { backupToDelete = null },
-                shape = RoundedCornerShape(16.dp),
+                shape = ControlMetrics.dialog,
                 containerColor = palette.dialogSurface,
                 title = {
                     Text(
@@ -1032,7 +984,7 @@ private fun NotebooksWorkspaceSection(
                 .fillMaxWidth()
                 .weight(1f, fill = false)
                 .testTag("bordered_notebooks_container"),
-            shape = RoundedCornerShape(16.dp),
+            shape = ControlMetrics.panel,
             color = palette.sectionSurface,
             border = BorderStroke(1.25.dp, palette.sectionBorder)
         ) {
@@ -1249,7 +1201,7 @@ private fun QuickActionPillCard(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
+        shape = ControlMetrics.shape,
         color = palette.cardSurface,
         border = BorderStroke(1.dp, palette.cardBorder),
         modifier = modifier.heightIn(min = 48.dp)
@@ -1332,7 +1284,7 @@ private fun PrimaryNotebookItemCard(
                 else Modifier
             )
             .testTag("primary_notebook_card_${notebook.id}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = ControlMetrics.panel,
         colors = CardDefaults.cardColors(containerColor = palette.cardSurface),
         border = BorderStroke(
             if (isActive) 2.dp else 1.dp,
@@ -1408,7 +1360,7 @@ private fun PrimaryNotebookItemCard(
             ) {
                 if (isActive) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = ControlMetrics.shape,
                         color = Color.Transparent,
                         border = BorderStroke(1.5.dp, notebookAccent)
                     ) {
@@ -1436,7 +1388,7 @@ private fun PrimaryNotebookItemCard(
                 } else {
                     Surface(
                         onClick = onSelect,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = ControlMetrics.shape,
                         color = Color.Transparent,
                         border = BorderStroke(1.dp, palette.cardBorder)
                     ) {
@@ -1475,7 +1427,7 @@ private fun PrimaryNotebookItemCard(
                     DropdownMenu(
                         expanded = showMenu,
                         onDismissRequest = { showMenu = false },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = ControlMetrics.panel,
                         containerColor = palette.dialogSurface,
                         border = BorderStroke(1.dp, palette.cardBorder)
                     ) {
@@ -1575,7 +1527,7 @@ private fun BackupNotebookItemCard(
             .heightIn(min = 72.dp)
             .clickable { onActivate() }
             .testTag("backup_notebook_card_${entry.uniqueKey.hashCode()}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = ControlMetrics.panel,
         colors = CardDefaults.cardColors(containerColor = palette.cardSurface),
         border = BorderStroke(1.dp, palette.cardBorder)
     ) {
@@ -1644,7 +1596,7 @@ private fun BackupNotebookItemCard(
             ) {
                 Surface(
                     onClick = onActivate,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ControlMetrics.shape,
                     color = Color.Transparent,
                     border = BorderStroke(1.dp, palette.cardBorder)
                 ) {
@@ -1682,7 +1634,7 @@ private fun BackupNotebookItemCard(
                     DropdownMenu(
                         expanded = showMenu,
                         onDismissRequest = { showMenu = false },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = ControlMetrics.panel,
                         containerColor = palette.dialogSurface,
                         border = BorderStroke(1.dp, palette.cardBorder)
                     ) {
@@ -1754,7 +1706,7 @@ private fun BackupsWorkspaceSection(
     appLanguage: String
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         color = palette.sectionSurface,
         border = BorderStroke(1.25.dp, palette.sectionBorder),
         modifier = Modifier.fillMaxWidth()
@@ -1814,7 +1766,7 @@ private fun BackupsWorkspaceSection(
 
             if (backupFolders.isEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ControlMetrics.shape,
                     color = palette.cardSurface,
                     border = BorderStroke(1.dp, palette.cardBorder),
                     modifier = Modifier.fillMaxWidth()
@@ -1850,7 +1802,7 @@ private fun BackupsWorkspaceSection(
                 ) {
                     items(backupFolders, key = { it.uriString }) { folder ->
                         Card(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = ControlMetrics.panel,
                             colors = CardDefaults.cardColors(containerColor = palette.cardSurface),
                             border = BorderStroke(
                                 if (folder.isPrimary) 1.5.dp else 1.dp,
@@ -1880,7 +1832,7 @@ private fun BackupsWorkspaceSection(
                                     ) {
                                         if (folder.isPrimary) {
                                             Surface(
-                                                shape = RoundedCornerShape(8.dp),
+                                                shape = ControlMetrics.shape,
                                                 color = Color.Transparent,
                                                 contentColor = palette.primary,
                                                 border = BorderStroke(1.5.dp, palette.primary),
@@ -1932,7 +1884,7 @@ private fun BackupsWorkspaceSection(
                                         if (!folder.isPrimary) {
                                             Surface(
                                                 onClick = { onSetPrimaryRequest(folder) },
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = ControlMetrics.shape,
                                                 color = palette.surface,
                                                 border = BorderStroke(1.dp, palette.cardBorder),
                                                 modifier = Modifier
@@ -1954,7 +1906,7 @@ private fun BackupsWorkspaceSection(
 
                                         Surface(
                                             onClick = { onRemoveBackupFolder(folder.uriString) },
-                                            shape = RoundedCornerShape(10.dp),
+                                            shape = ControlMetrics.shape,
                                             color = palette.surface,
                                             border = BorderStroke(1.dp, palette.error.copy(alpha = 0.4f)),
                                             modifier = Modifier
@@ -2020,8 +1972,8 @@ private fun BackupsWorkspaceSection(
                     onClick = onAddFolderClick,
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(10.dp),
+                        .height(ControlMetrics.primary),
+                    shape = ControlMetrics.shape,
                     border = BorderStroke(1.dp, palette.cardBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
@@ -2048,14 +2000,14 @@ private fun BackupsWorkspaceSection(
 
                 OutlinedButton(
                     onClick = onBackupNow,
-                    enabled = !isBackingUp && backupFolders.isNotEmpty(),
+                    enabled = !isBackingUp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp),
-                    shape = RoundedCornerShape(10.dp),
+                        .height(ControlMetrics.primary),
+                    shape = ControlMetrics.shape,
                     border = BorderStroke(
                         1.dp,
-                        if (!isBackingUp && backupFolders.isNotEmpty()) palette.cardBorder
+                        if (!isBackingUp) palette.cardBorder
                         else palette.cardBorder.copy(alpha = 0.5f)
                     ),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -2086,7 +2038,7 @@ private fun BackupsWorkspaceSection(
                             Icon(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = null,
-                                tint = if (backupFolders.isNotEmpty()) palette.primary else palette.onSurfaceVariant.copy(alpha = 0.5f),
+                                tint = palette.primary,
                                 modifier = Modifier.size(16.dp)
                             )
                             AutoSizingText(
@@ -2094,7 +2046,7 @@ private fun BackupsWorkspaceSection(
                                 maxFontSize = 12.5.sp,
                                 minFontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (backupFolders.isNotEmpty()) palette.onSurface else palette.onSurfaceVariant.copy(alpha = 0.5f)
+                                color = palette.onSurface
                             )
                         }
                     }
@@ -2113,7 +2065,7 @@ private fun ExportWorkspaceSection(
     strings: SettingsStrings
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         color = palette.sectionSurface,
         border = BorderStroke(1.25.dp, palette.sectionBorder),
         modifier = Modifier.fillMaxWidth()
@@ -2125,44 +2077,17 @@ private fun ExportWorkspaceSection(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Security Info Header
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = null,
-                        tint = palette.primary,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Text(
-                        text = strings.exportOptionsSectionTitle,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.onSurface
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = palette.secondaryContainer,
-                    border = BorderStroke(0.8.dp, palette.cardBorder)
-                ) {
-                    Text(
-                        text = strings.exportSecurityNote,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
+                Icon(Icons.Default.Lock, null, Modifier.size(17.dp), tint = palette.primary)
+                Text(
+                    text = strings.exportOptionsSectionTitle,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.onSurface
+                )
             }
 
             HorizontalDivider(thickness = 0.8.dp, color = palette.divider)
@@ -2204,7 +2129,7 @@ private fun ExportOptionCard(
 ) {
     Card(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = ControlMetrics.panel,
         colors = CardDefaults.cardColors(containerColor = palette.cardSurface),
         border = BorderStroke(1.dp, palette.cardBorder),
         modifier = Modifier
@@ -2286,8 +2211,8 @@ fun UnifiedTwoButtonBar(
             onClick = onCancel,
             modifier = Modifier
                 .weight(1f)
-                .height(44.dp),
-            shape = RoundedCornerShape(10.dp),
+                .height(ControlMetrics.primary),
+            shape = ControlMetrics.shape,
             border = BorderStroke(1.dp, palette.cardBorder),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
@@ -2316,8 +2241,8 @@ fun UnifiedTwoButtonBar(
             enabled = confirmEnabled,
             modifier = Modifier
                 .weight(1f)
-                .height(44.dp),
-            shape = RoundedCornerShape(10.dp),
+                .height(ControlMetrics.primary),
+            shape = ControlMetrics.shape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = confirmContainerColor,
                 contentColor = confirmTextColor,

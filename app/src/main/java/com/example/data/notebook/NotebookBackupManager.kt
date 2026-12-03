@@ -484,7 +484,11 @@ class NotebookBackupManager(
     suspend fun backupAllNotebooks(): BackupResult = withContext(Dispatchers.IO) {
         _isBackingUp.value = true
         try {
-            backupAllNotebooksInternal()
+            backupAllNotebooksInternal(replay = true)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.e(TAG, "Could not synchronize notebooks", e)
+            BackupResult(-1, 0, _backupFolders.value.size)
         } finally {
             _isBackingUp.value = false
         }
@@ -751,6 +755,24 @@ class NotebookBackupManager(
         item: WordHistoryEntity,
         fullUpdatedItems: List<WordHistoryEntity>? = null
     ) {
+        for (book in notebookRepository.listAllNotebooks()) {
+            if (book.id == notebookId) continue
+            val updated = notebookRepository.mergeItemsCumulatively(
+                notebookRepository.currentNotebookHistory(book.id), listOf(item)
+            )
+            if (notebookRepository.saveNotebookHistoryLocalOnly(book.id, updated)) {
+                notebookRepository.syncInternalBackupCumulatively(book.id, updated)
+                writeAddedEntry(book.id, item, updated)
+            }
+        }
+        writeAddedEntry(notebookId, item, fullUpdatedItems)
+    }
+
+    private fun writeAddedEntry(
+        notebookId: String,
+        item: WordHistoryEntity,
+        fullUpdatedItems: List<WordHistoryEntity>?
+    ) {
         val folders = _backupFolders.value
         if (folders.isEmpty()) return
 
@@ -978,7 +1000,7 @@ class NotebookBackupManager(
         // NOTE: ALL BACKUP FOLDERS (isPrimary == false) REMAIN COMPLETELY UNTOUCHED!
     }
 
-    private fun backupSingleNotebookInternal(notebookId: String) {
+    private fun backupSingleNotebookInternal(notebookId: String) = synchronized(notebookRepository) {
         val folders = _backupFolders.value
         if (folders.isEmpty()) return
 
@@ -1040,7 +1062,7 @@ class NotebookBackupManager(
         }
     }
 
-    private fun backupFolderInternal(folder: BackupFolder) {
+    private fun backupFolderInternal(folder: BackupFolder) = synchronized(notebookRepository) {
         val allNotebooks = notebookRepository.listAllNotebooks()
         val updatedFolders = _backupFolders.value.toMutableList()
         val index = updatedFolders.indexOfFirst { it.uriString == folder.uriString }
@@ -1089,9 +1111,19 @@ class NotebookBackupManager(
         }
     }
 
-    private fun backupAllNotebooksInternal(): BackupResult {
+    private fun backupAllNotebooksInternal(replay: Boolean = false): BackupResult = synchronized(notebookRepository) {
         val folders = _backupFolders.value
         val allNotebooks = notebookRepository.listAllNotebooks()
+        if (replay) {
+            val entries = allNotebooks.flatMap { notebookRepository.currentNotebookHistory(it.id) }
+                .sortedByDescending { it.timestamp }
+                .distinctBy { notebookRepository.normalizeHistoryKey(it.word, it.type) }
+            for (book in allNotebooks) {
+                val updated = notebookRepository.mergeItemsCumulatively(notebookRepository.currentNotebookHistory(book.id), entries)
+                check(notebookRepository.saveNotebookHistoryLocalOnly(book.id, updated))
+                notebookRepository.syncInternalBackupCumulatively(book.id, updated)
+            }
+        }
         var totalWritten = 0
         var successfulFolders = 0
         val updatedFolders = folders.toMutableList()
@@ -1110,7 +1142,7 @@ class NotebookBackupManager(
                 var folderWritten = 0
                 for (nb in allNotebooks) {
                     val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
-                    val primaryWords = notebookRepository.loadNotebookHistory(nb.id)
+                    val primaryWords = notebookRepository.currentNotebookHistory(nb.id)
                     val wordsForFolder = if (folder.isPrimary) {
                         primaryWords
                     } else {
@@ -1123,11 +1155,12 @@ class NotebookBackupManager(
                 }
 
                 totalWritten += folderWritten
-                successfulFolders++
+                val complete = folderWritten == allNotebooks.size
+                if (complete) successfulFolders++
                 updatedFolders[i] = folder.copy(
-                    isReachable = true,
-                    lastBackupTimestamp = System.currentTimeMillis(),
-                    lastErrorMessage = null
+                    isReachable = complete,
+                    lastBackupTimestamp = if (complete) System.currentTimeMillis() else folder.lastBackupTimestamp,
+                    lastErrorMessage = if (complete) null else "Schreibfehler"
                 )
                 hasChanges = true
             } catch (e: Exception) {
@@ -1314,6 +1347,19 @@ class NotebookBackupManager(
     /**
      * Reads raw JSON text for a selected [BackupNotebookEntry] for export/promotion.
      */
+    suspend fun exportLatestBackupNotebook(entry: BackupNotebookEntry): String? {
+        val archivedJson = readBackupNotebookRawJson(entry)
+        return synchronized(notebookRepository) {
+            val notebook = notebookRepository.listAllNotebooks().firstOrNull {
+                it.name.equals(entry.displayName, ignoreCase = true)
+            } ?: return@synchronized archivedJson
+            val archive = archivedJson?.let { parseWordsFromNotebookOrHistoryJson(it) }.orEmpty()
+            val latest = notebookRepository.currentNotebookHistory(notebook.id)
+            val entries = notebookRepository.mergeItemsCumulatively(archive, latest)
+            notebookRepository.buildNotebookJsonString(notebook.id, entries)
+        }
+    }
+
     suspend fun readBackupNotebookRawJson(entry: BackupNotebookEntry): String? =
         withContext(Dispatchers.IO) {
             if (entry.sourceType == BackupNotebookSourceType.SYSTEM_BACKUP) {

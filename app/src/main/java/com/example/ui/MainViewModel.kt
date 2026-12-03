@@ -67,7 +67,10 @@ data class JsonExportTarget(
     val fileName: String,
     val jsonContent: String,
     val title: String
-)
+) {
+    var readLatest: (suspend () -> String?)? = null
+    suspend fun latest(): String? = readLatest?.let { it() } ?: if (readLatest == null) jsonContent else null
+}
 
 data class ImportSingleChoice(
     val detectedName: String,
@@ -86,7 +89,7 @@ data class ImportMultiChoice(
 data class PostImportApiKeyPrompt(
     val notebookName: String,
     val provider: String = "GEMINI",
-    val modelId: String = "gemini-3.8-flash"
+    val modelId: String = ""
 )
 
 data class MainUiState(
@@ -199,6 +202,17 @@ class MainViewModel @JvmOverloads constructor(
     private companion object {
         const val AUTO_REFRESH_TTL_MS = 30_000L
         val AUTO_BACKOFF_SCHEDULE_MS = longArrayOf(10_000L, 30_000L, 60_000L)
+    }
+
+    private var keyCheckJob: Job? = null
+    private var routerRefreshJob: Job? = null
+
+    private fun cancelSettingsRequests() {
+        keyCheckJob?.cancel()
+        routerRefreshJob?.cancel()
+        geminiRefreshJob?.cancel()
+        latestGeminiRefreshSeq++
+        _uiState.update { it.copy(isTestingKey = false, isRefreshingModels = false, testKeyResult = null) }
     }
 
     private var geminiRefreshJob: Job? = null
@@ -316,9 +330,7 @@ class MainViewModel @JvmOverloads constructor(
                     repository.saveOpenRouterApiKey(notebookSettings.openRouterApiKey)
                 }
 
-                val isConfigured = notebookSettings.customApiKey.isNotBlank() ||
-                    notebookSettings.openRouterApiKey.isNotBlank() ||
-                    repository.isApiKeyConfigured()
+                val isConfigured = repository.isApiKeyConfigured()
                 val storedActiveForProvider = repository.getActiveModel(provider)
                 val storedDefaultForProvider = repository.getDefaultModel(provider)
                 val currentModel = if (provider == ModelProvider.GEMINI) {
@@ -393,7 +405,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
 
                 if (provider == ModelProvider.GEMINI && isConfigured && (
-                        initialModels.isEmpty() ||
+                        initialModels.isEmpty() || initialCatalogState is CatalogUiState.Saved ||
                             initialCatalogState is CatalogUiState.CorruptCache ||
                             initialGeminiSnapshot?.isKeyChangedFallback == true ||
                             (initialCatalogState is CatalogUiState.CachedFallback && initialCatalogState.isStale)
@@ -619,8 +631,12 @@ class MainViewModel @JvmOverloads constructor(
                     is GrammarResult.Noun -> GrammarType.NOMEN.displayName
                 }
                 val initialManual = findExistingManualTranslation(trimmed, lookupTypeName)
+                val (notebooks, activeNotebook) = withContext(Dispatchers.IO) {
+                    notebookRepository.listAllNotebooks() to notebookRepository.getActiveNotebook()
+                }
 
-                _uiState.update { current ->
+                _uiState.update { state ->
+                    val current = state.copy(allNotebooks = notebooks, activeNotebook = activeNotebook)
                     when (grammarResult) {
                         is GrammarResult.NomenList -> current.copy(
                             isSearching = false,
@@ -866,6 +882,7 @@ class MainViewModel @JvmOverloads constructor(
     fun getWordRepository(): WordRepository = repository
 
     fun onOpenApiKeyDialog() {
+        cancelSettingsRequests()
         val provider = repository.getSelectedProvider()
         val currentModel = repository.getActiveModel(provider)
         val defaultModel = repository.getDefaultModel(provider)
@@ -909,12 +926,11 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
-        if (provider == ModelProvider.GEMINI) {
-            requestGeminiModelRefresh(manual = false)
-        }
+        onModelDropdownOpened()
     }
 
     fun onCloseApiKeyDialog() {
+        cancelSettingsRequests()
         _uiState.update {
             it.copy(
                 isApiKeyDialogOpen = false,
@@ -927,6 +943,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun onSelectProvider(provider: ModelProvider) {
+        cancelSettingsRequests()
         repository.clearSessionModelOverride()
         repository.saveSelectedProvider(provider)
         val modelForProvider = repository.getActiveModel(provider)
@@ -959,7 +976,7 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
-        if (provider == ModelProvider.OPENROUTER && models.size <= 2) {
+        if (provider == ModelProvider.OPENROUTER) {
             onRefreshOpenRouterModels()
         } else if (provider == ModelProvider.GEMINI) {
             requestGeminiModelRefresh(manual = false)
@@ -969,7 +986,7 @@ class MainViewModel @JvmOverloads constructor(
     fun onModelDropdownOpened() {
         if (_uiState.value.selectedProvider == ModelProvider.GEMINI) {
             requestGeminiModelRefresh(manual = false)
-        }
+        } else onRefreshOpenRouterModels()
     }
 
     fun onSelectModel(modelId: String) {
@@ -989,6 +1006,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun onGeminiApiKeyInputChange(input: String) {
+        cancelSettingsRequests()
         val trimmedInput = input.trim()
         val savedKey = repository.getUserEnteredGeminiKey().trim()
         val effectiveKey = trimmedInput.ifBlank { repository.getGeminiApiKey() }
@@ -1024,8 +1042,10 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun onOpenRouterApiKeyInputChange(input: String) {
+        keyCheckJob?.cancel()
         _uiState.update {
             it.copy(
+                isTestingKey = false,
                 openRouterApiKeyInput = input,
                 otherApiKeyInput = input,
                 testKeyResult = null
@@ -1045,36 +1065,32 @@ class MainViewModel @JvmOverloads constructor(
      * Dynamically fetches OpenRouter models and updates the available list
      */
     fun onRefreshOpenRouterModels() {
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isRefreshingModels = true,
-                    refreshModelsStatus = null
-                )
-            }
-            val key = _uiState.value.openRouterApiKeyInput.ifBlank { repository.getOpenRouterApiKey() }
-            val result = repository.refreshOpenRouterModels(key)
-            if (result.isSuccess) {
-                val models = result.getOrNull().orEmpty()
-                val currentModel = _uiState.value.selectedModel
-                val updatedModel = if (models.any { it.id == currentModel }) currentModel else models.firstOrNull()?.id ?: "openrouter/free"
-                _uiState.update {
-                    it.copy(
-                        isRefreshingModels = false,
-                        availableModels = models,
-                        selectedModel = updatedModel,
-                        refreshModelsStatus = "✓ ${models.size} Modelle geladen"
-                    )
+        if (_uiState.value.selectedProvider != ModelProvider.OPENROUTER || routerRefreshJob?.isActive == true) return
+        routerRefreshJob = viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingModels = true) }
+            try {
+                val result = repository.refreshOpenRouterModels()
+                _uiState.update { current ->
+                    val strings = AppStrings.get(current.appLanguage)
+                    val models = result.getOrNull()
+                    if (models == null) {
+                        val reason = result.exceptionOrNull()?.localizedMessage.orEmpty()
+                        val label = when (current.appLanguage) {
+                            "ar" -> "تعذّر تحديث قائمة OpenRouter"
+                            "en" -> "OpenRouter list refresh failed"
+                            else -> "OpenRouter-Liste konnte nicht aktualisiert werden"
+                        }
+                        current.copy(refreshModelsStatus = "$label • $reason")
+                    } else {
+                        val selected = models.firstOrNull { it.id == current.selectedModel }?.id ?: models.firstOrNull()?.id.orEmpty()
+                        if (selected != current.selectedModel) repository.saveActiveWorkingModel(selected, ModelProvider.OPENROUTER)
+                        current.copy(availableModels = models, selectedModel = selected,
+                            refreshModelsStatus = strings.catalogStatusMessage(CatalogUiState.Fresh(models.size, clock.nowMillis())))
+                    }
                 }
-            } else {
-                val cached = repository.getAvailableModelsForProvider(ModelProvider.OPENROUTER)
-                _uiState.update {
-                    it.copy(
-                        isRefreshingModels = false,
-                        availableModels = cached,
-                        refreshModelsStatus = "Offline: Lokale Modelle geladen"
-                    )
-                }
+            } finally {
+                if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == true)
+                    _uiState.update { it.copy(isRefreshingModels = false) }
             }
         }
     }
@@ -1138,26 +1154,6 @@ class MainViewModel @JvmOverloads constructor(
                 return
             }
 
-            if (!isNetworkOnline) {
-                lastAutoFailureWasOffline = true
-                val offlineSnapshot = repository.inspectInitialGeminiCatalogState(draftInput.ifEmpty { null })
-                val resolvedOfflineState = when (offlineSnapshot.catalogState) {
-                    is CatalogUiState.CorruptCache -> CatalogUiState.CorruptCache
-                    is CatalogUiState.CachedFallback -> offlineSnapshot.catalogState
-                    else -> CatalogUiState.Offline
-                }
-                _uiState.update { current ->
-                    val strings = AppStrings.get(current.appLanguage)
-                    current.copy(
-                        isRefreshingModels = false,
-                        availableModels = offlineSnapshot.models,
-                        catalogUiState = resolvedOfflineState,
-                        refreshModelsStatus = strings.catalogStatusMessage(resolvedOfflineState, now)
-                    )
-                }
-                return
-            }
-
             if (lastAutoFailureKeyFp == keyFp && consecutiveAutoFailures > 0 && now < nextAutoRetryAtMillis) {
                 return
             }
@@ -1178,7 +1174,13 @@ class MainViewModel @JvmOverloads constructor(
         geminiRefreshJob = viewModelScope.launch {
             try {
                 val syncResult = repository.refreshGeminiModelsWithState(
-                    apiKeyOverride = draftInput.ifEmpty { null }
+                    apiKeyOverride = draftInput.ifEmpty { null },
+                    onPartial = { models ->
+                        withContext(Dispatchers.Main.immediate) {
+                            if (requestSeq == latestGeminiRefreshSeq && models.isNotEmpty())
+                                _uiState.update { it.copy(availableModels = models) }
+                        }
+                    }
                 )
                 if (requestSeq != latestGeminiRefreshSeq) return@launch
 
@@ -1222,6 +1224,7 @@ class MainViewModel @JvmOverloads constructor(
             } finally {
                 if (requestSeq == latestGeminiRefreshSeq) {
                     geminiRefreshInFlightKeyFp = null
+                    _uiState.update { it.copy(isRefreshingModels = false) }
                 }
             }
         }
@@ -1270,31 +1273,30 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
 
-        viewModelScope.launch {
+        keyCheckJob?.cancel()
+        keyCheckJob = viewModelScope.launch {
             _uiState.update { it.copy(isTestingKey = true, testKeyResult = null) }
-            val result = repository.testApiKey(provider, keyToTest, _uiState.value.selectedModel)
-            val isSuccess = result.isSuccess
-            val message = if (isSuccess) {
-                result.getOrNull() ?: "✓ Schlüssel gültig"
-            } else {
-                result.exceptionOrNull()?.message ?: "Verbindung fehlgeschlagen"
-            }
-            _uiState.update {
-                it.copy(
-                    isTestingKey = false,
-                    testKeyResult = Pair(isSuccess, message)
+            try {
+                val result = repository.testApiKey(provider, keyToTest, _uiState.value.selectedModel)
+                val strings = AppStrings.get(_uiState.value.appLanguage)
+                val message = result.fold(
+                    onSuccess = { strings.testKeySuccess + " • " + provider.displayName },
+                    onFailure = { strings.testKeyFailure + " • " + (it.localizedMessage ?: "Network error") }
                 )
-            }
-            if (isSuccess) {
-                when (provider) {
-                    ModelProvider.GEMINI -> requestGeminiModelRefresh(manual = true)
-                    ModelProvider.OPENROUTER -> onRefreshOpenRouterModels()
+                _uiState.update { it.copy(testKeyResult = result.isSuccess to message) }
+                if (result.isSuccess) {
+                    if (provider == ModelProvider.GEMINI) requestGeminiModelRefresh(manual = true)
+                    else onRefreshOpenRouterModels()
                 }
+            } finally {
+                if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == true)
+                    _uiState.update { it.copy(isTestingKey = false) }
             }
         }
     }
 
     fun onSaveApiKey() {
+        cancelSettingsRequests()
         val geminiKey = _uiState.value.geminiApiKeyInput.trim()
         val openRouterKey = _uiState.value.openRouterApiKeyInput.trim()
         val providerNow = _uiState.value.selectedProvider
@@ -1350,6 +1352,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun onClearApiKey() {
+        cancelSettingsRequests()
         repository.clearSessionModelOverride()
         val provider = _uiState.value.selectedProvider
         when (provider) {
@@ -1622,7 +1625,7 @@ class MainViewModel @JvmOverloads constructor(
      * Retrieves deduplicated lists of Nouns, Verbs, and Adjectives for unified export (PDF / Excel).
      */
     fun getUnifiedHistoryForExport(): UnifiedExportData {
-        val history = historyList.value.sortedBy { it.timestamp }
+        val history = notebookRepository.loadActiveHistory().sortedBy { it.timestamp }
         val nouns = mutableListOf<WordDeclensionResult>()
         val verbs = mutableListOf<VerbConjugationResult>()
         val adjectives = mutableListOf<com.example.data.model.AdjektivResult>()
@@ -2051,7 +2054,7 @@ class MainViewModel @JvmOverloads constructor(
                         fileName = fileName,
                         jsonContent = json,
                         title = "Notizbuch exportieren: ${notebook.name}"
-                    )
+                    ).also { target -> target.readLatest = { notebookRepository.exportNotebookToJsonString(notebookId) } }
                 )
             }
         }
@@ -2066,7 +2069,7 @@ class MainViewModel @JvmOverloads constructor(
                         fileName = "Alle Notizbücher.json",
                         jsonContent = json,
                         title = "Alle Notizbücher exportieren"
-                    )
+                    ).also { target -> target.readLatest = { notebookRepository.exportNotebooksCombinedJsonString() } }
                 )
             }
         }
@@ -2082,7 +2085,7 @@ class MainViewModel @JvmOverloads constructor(
                         fileName = "Ausgewählte Notizbücher.json",
                         jsonContent = json,
                         title = "Ausgewählte Notizbücher exportieren"
-                    )
+                    ).also { target -> target.readLatest = { notebookRepository.exportNotebooksCombinedJsonString(selectedIds) } }
                 )
             }
         }
@@ -2103,7 +2106,7 @@ class MainViewModel @JvmOverloads constructor(
     fun executeSaveJsonToUri(uri: Uri, context: Context) {
         val target = _uiState.value.activeJsonExportTarget ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val success = ExportSharingManager.saveJsonToUri(context, uri, target.jsonContent)
+            val success = target.latest()?.let { ExportSharingManager.saveJsonToUri(context, uri, it) } == true
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(activeJsonExportTarget = null)
                 if (success) {
@@ -2117,13 +2120,11 @@ class MainViewModel @JvmOverloads constructor(
 
     fun shareActiveJsonExport(context: Context) {
         val target = _uiState.value.activeJsonExportTarget ?: return
-        ExportSharingManager.shareJsonContent(
-            context = context,
-            fileName = target.fileName,
-            jsonContent = target.jsonContent,
-            title = target.title
-        )
-        _uiState.value = _uiState.value.copy(activeJsonExportTarget = null)
+        viewModelScope.launch {
+            val content = withContext(Dispatchers.IO) { target.latest() } ?: return@launch
+            ExportSharingManager.shareJsonContent(context, target.fileName, content, target.title)
+            _uiState.value = _uiState.value.copy(activeJsonExportTarget = null)
+        }
     }
 
     fun setPendingTreeExport(notebookIds: List<String>?) {
@@ -2206,8 +2207,10 @@ class MainViewModel @JvmOverloads constructor(
             val result = notebookBackupManager.backupAllNotebooks()
             refreshBackupNotebooks()
             withContext(Dispatchers.Main) {
-                if (result.totalFolders == 0) {
-                    onResult?.invoke(false, "Keine Backup-Ordner registriert")
+                if (result.totalWritten < 0) {
+                    onResult?.invoke(false, "Interne Speicherung fehlgeschlagen")
+                } else if (result.totalFolders == 0) {
+                    onResult?.invoke(true, "Interne Notizbücher synchronisiert")
                 } else if (result.successfulFolders == result.totalFolders) {
                     onResult?.invoke(true, "${result.totalWritten} Notizbücher in ${result.successfulFolders} Ordner(n) gesichert")
                 } else {
@@ -2310,7 +2313,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun prepareBackupNotebookExport(entry: BackupNotebookEntry) {
         viewModelScope.launch(Dispatchers.IO) {
-            val rawJson = notebookBackupManager.readBackupNotebookRawJson(entry) ?: return@launch
+            val rawJson = notebookBackupManager.exportLatestBackupNotebook(entry) ?: return@launch
             val exportName = ExportSharingManager.buildNotebookFileName(entry.displayName)
             withContext(Dispatchers.Main) {
                 _uiState.update {
@@ -2319,7 +2322,7 @@ class MainViewModel @JvmOverloads constructor(
                             fileName = exportName,
                             jsonContent = rawJson,
                             title = "Notizbuch exportieren: ${entry.displayName}"
-                        )
+                        ).also { target -> target.readLatest = { notebookBackupManager.exportLatestBackupNotebook(entry) } }
                     )
                 }
             }
@@ -2439,7 +2442,12 @@ class MainViewModel @JvmOverloads constructor(
     fun executeImportSingleMerge() {
         val choice = _uiState.value.importSingleChoice ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val merged = notebookRepository.importSingleNotebookMergeActive(choice.words)
+            val merged = try {
+                notebookRepository.importSingleNotebookMergeActive(choice.words)
+            } catch (e: IllegalStateException) {
+                _uiState.update { it.copy(errorMessage = e.message) }
+                return@launch
+            }
             repository.reloadRoomWithItems(merged)
             val updatedAll = notebookRepository.listAllNotebooks()
             val active = notebookRepository.getActiveNotebook()

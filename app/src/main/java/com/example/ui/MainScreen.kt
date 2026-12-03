@@ -1,5 +1,7 @@
 package com.example.ui
 
+import com.example.ui.theme.ControlMetrics
+import androidx.lifecycle.repeatOnLifecycle
 import android.app.Activity
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -407,8 +409,8 @@ fun MainScreen(
         }
 
         Scaffold(
-            modifier = modifier.fillMaxSize(),
-            containerColor = GeoBackground,
+            modifier = modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(MaterialTheme.colorScheme.surfaceContainerHigh, GeoBackground, GeoBackground))),
+            containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
                 TopAppBar(
@@ -525,7 +527,7 @@ fun MainScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = GeoBackground
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
                     )
                 )
             }
@@ -573,7 +575,7 @@ fun MainScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = ControlMetrics.panel,
                             border = BorderStroke(1.dp, GeoBorder),
                             colors = CardDefaults.cardColors(
                                 containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
@@ -619,10 +621,10 @@ fun MainScreen(
                                         contentColor = GeoOnSurface
                                     ),
                                     border = BorderStroke(1.dp, GeoBorder),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ControlMetrics.shape,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier
-                                        .height(36.dp)
+                                        .height(ControlMetrics.compact)
                                         .testTag("setup_api_key_banner_button")
                                 ) {
                                     AutoSizingText(
@@ -659,13 +661,13 @@ fun MainScreen(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .height(ControlMetrics.primary)
+                                .clip(ControlMetrics.shape)
                                 .background(GeoSurfaceVariant)
                                 .border(
                                     if (GeoIsBoldTheme) 1.5.dp else 1.dp,
                                     if (GeoIsBoldTheme) GeoGlowColor.copy(alpha = 0.5f) else GeoBorder,
-                                    RoundedCornerShape(12.dp)
+                                    ControlMetrics.shape
                                 )
                                 .padding(start = 8.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -764,16 +766,16 @@ fun MainScreen(
                             },
                             enabled = true,
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = GeoSurfaceVariant,
-                                contentColor = GeoOnSurface
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                             ),
                             border = BorderStroke(
                                 width = if (GeoIsBoldTheme) 1.5.dp else 1.dp,
                                 color = if (GeoIsBoldTheme) GeoGlowColor.copy(alpha = 0.5f) else GeoBorder
                             ),
-                            shape = if (uiState.isSearching) RoundedCornerShape(24.dp) else RoundedCornerShape(12.dp),
+                            shape = ControlMetrics.shape,
                             modifier = Modifier
-                                .height(48.dp)
+                                .height(ControlMetrics.primary)
                                 .testTag("search_submit_button"),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                         ) {
@@ -784,13 +786,13 @@ fun MainScreen(
                                 ) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
-                                        color = GeoOnSurface,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         strokeWidth = 2.dp
                                     )
                                     Icon(
                                         imageVector = Icons.Default.Stop,
                                         contentDescription = strings.cancelSearchDesc,
-                                        tint = GeoOnSurface,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     AutoSizingText(
@@ -798,7 +800,7 @@ fun MainScreen(
                                         maxFontSize = 13.5.sp,
                                         minFontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = GeoOnSurface
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 }
                             } else {
@@ -807,7 +809,7 @@ fun MainScreen(
                                     maxFontSize = 13.5.sp,
                                     minFontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = GeoOnSurface
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             }
                         }
@@ -869,7 +871,7 @@ fun MainScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = ControlMetrics.panel,
                             border = BorderStroke(1.dp, GeoBorder),
                             colors = CardDefaults.cardColors(containerColor = GeoSurfaceVariant),
                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
@@ -1060,20 +1062,15 @@ fun MainScreen(
                 }
             }
 
-            val totalCount = lazyListState.layoutInfo.totalItemsCount
-            val visibleCount = lazyListState.layoutInfo.visibleItemsInfo.size
-
-            // Interactive Draggable Fast Scrollbar (synchronized with touch, completely independent of arrows)
-            FastScrollbar(
-                lazyListState = lazyListState,
-                totalCount = totalCount,
-                visibleCount = visibleCount,
-                historyList = filteredHistoryList,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .fillMaxHeight(0.48f)
-                    .padding(end = 2.dp, bottom = 28.dp)
-            )
+            if (!uiState.isSearching) {
+                DekloHistoryScrollbar(
+                    state = lazyListState,
+                    total = lazyListState.layoutInfo.totalItemsCount,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .historyTrack(lazyListState)
+                        .padding(end = 2.dp, bottom = 28.dp)
+                )
+            }
 
             // Refined, stable Floating Dock for Quick Scroll navigation
             QuickScrollFloatingDock(
@@ -1132,6 +1129,17 @@ fun MainScreen(
 
     // Settings & AI Models Dialog
     if (uiState.isApiKeyDialogOpen) {
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle, uiState.selectedProvider, uiState.geminiApiKeyInput) {
+            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                // Debounce typing and refresh again on return to the foreground.
+                kotlinx.coroutines.delay(900)
+                while (true) {
+                    viewModel.onModelDropdownOpened()
+                    kotlinx.coroutines.delay(60_000)
+                }
+            }
+        }
         ApiKeyDialog(
             selectedProvider = uiState.selectedProvider,
             geminiKey = uiState.geminiApiKeyInput,
@@ -1393,7 +1401,7 @@ fun MainScreen(
             initialValue = MainViewModel.UnifiedExportData(emptyList(), emptyList(), emptyList()),
             keys = arrayOf(historyList, uiState.currentGrammarResult, uiState.currentResult, uiState.currentManualTranslation)
         ) {
-            value = withContext(Dispatchers.Default) {
+            value = withContext(Dispatchers.IO) {
                 viewModel.getUnifiedHistoryForExport()
             }
         }
@@ -1528,317 +1536,37 @@ internal fun SearchCategoryCapsuleBar(
     onSelectType: (GrammarType) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .testTag("grammar_type_toggle_bar"),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, GeoBorder.copy(alpha = 0.8f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val searchTypes = listOf(
-                Triple(GrammarType.NOMEN, strings.tabExpressions, 1.16f),
-                Triple(GrammarType.VERB, strings.tabVerb, 0.92f),
-                Triple(GrammarType.NOMEN_LIST, strings.tabWords, 0.94f),
-                Triple(GrammarType.ADJEKTIV, strings.tabAdjectives, 1.08f)
+    val searchTypes = listOf(
+        GrammarType.NOMEN to strings.tabExpressions,
+        GrammarType.VERB to strings.tabVerb,
+        GrammarType.NOMEN_LIST to strings.tabWords,
+        GrammarType.ADJEKTIV to strings.tabAdjectives
+    )
+    val selected = searchTypes.indexOfFirst { it.first == selectedGrammarType }.coerceAtLeast(0)
+    com.example.ui.components.LabeledCapsules(
+        searchTypes.map { it.second }, selected, { onSelectType(searchTypes[it].first) },
+        modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("grammar_type_toggle_bar"),
+        iconAndGap = 17.dp, tag = { "grammar_type_tab_${searchTypes[it].first.name.lowercase()}" }
+    ) { index, isSelected ->
+        val (type, label) = searchTypes[index]
+        val contentTint = MaterialTheme.colorScheme.onSurface
+        val icon = when (type) {
+            GrammarType.NOMEN -> DekloCategoryDescriptionIcon
+            GrammarType.VERB -> DekloCategoryBoltIcon
+            GrammarType.ADJEKTIV -> DekloCategoryTagIcon
+            else -> Icons.Default.Translate
+        }
+        val iconSizeModifier = Modifier.size(14.dp)
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentTint,
+                modifier = iconSizeModifier
+                    .testTag("grammar_type_icon_${type.name.lowercase()}")
             )
-            searchTypes.forEach { (type, label, weightVal) ->
-                val isSelected = selectedGrammarType == type ||
-                    (type == GrammarType.NOMEN && selectedGrammarType == GrammarType.SENTENCE)
-                val bgColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                val borderColor = if (isSelected) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                } else {
-                    Color.Transparent
-                }
-                val contentTint = if (isSelected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                val icon = when (type) {
-                    GrammarType.NOMEN -> DekloCategoryDescriptionIcon
-                    GrammarType.VERB -> DekloCategoryBoltIcon
-                    GrammarType.ADJEKTIV -> DekloCategoryTagIcon
-                    else -> Icons.Default.Translate
-                }
-                val iconSizeModifier = if (type == GrammarType.NOMEN_LIST) {
-                    Modifier.size(14.dp)
-                } else {
-                    Modifier.size(width = icon.defaultWidth, height = icon.defaultHeight)
-                }
-
-                Surface(
-                    onClick = { onSelectType(type) },
-                    shape = CircleShape,
-                    color = bgColor,
-                    border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier
-                        .weight(weightVal)
-                        .heightIn(min = 44.dp)
-                        .testTag("grammar_type_tab_${type.name.lowercase()}")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = contentTint,
-                            modifier = iconSizeModifier
-                                .testTag("grammar_type_icon_${type.name.lowercase()}")
-                        )
-                        AutoShrinkTabLabel(
-                            text = label,
-                            isSelected = isSelected,
-                            textColor = contentTint
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AutoShrinkTabLabel(
-    text: String,
-    isSelected: Boolean,
-    textColor: Color,
-    modifier: Modifier = Modifier
-) {
-    var fontSize by remember(text, isSelected) { mutableStateOf(if (text.length > 8) 10.5.sp else 11.sp) }
-    var shrinkSteps by remember(text, isSelected) { mutableIntStateOf(0) }
-    var readyToDraw by remember(text, isSelected) { mutableStateOf(false) }
-
-    Text(
-        text = text,
-        modifier = modifier.drawWithContent {
-            if (readyToDraw) drawContent()
-        },
-        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-        fontSize = fontSize,
-        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-        color = textColor,
-        maxLines = 1,
-        softWrap = false,
-        overflow = TextOverflow.Clip,
-        onTextLayout = { textLayoutResult ->
-            if (!readyToDraw && textLayoutResult.hasVisualOverflow && fontSize > 8.sp && shrinkSteps < 8) {
-                shrinkSteps += 1
-                fontSize = (fontSize.value - 0.5f).sp
-            } else if (!readyToDraw) {
-                readyToDraw = true
-            }
-        }
-    )
-}
-
-@Composable
-private fun FastScrollbar(
-    lazyListState: LazyListState,
-    totalCount: Int,
-    visibleCount: Int = 0,
-    historyList: List<WordHistoryEntity> = emptyList(),
-    modifier: Modifier = Modifier
-) {
-    if (totalCount <= 5) return
-
-    val coroutineScope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    var trackHeightPx by remember { mutableFloatStateOf(0f) }
-    var isDragging by remember { mutableStateOf(false) }
-    var dragProgress by remember { mutableFloatStateOf(0f) }
-
-    // Completely fixed thumb height: exactly 48.dp, NEVER fluctuates, stretches, or shrinks!
-    val fixedThumbHeightDp = 48.dp
-    val fixedThumbHeightPx = with(density) { fixedThumbHeightDp.toPx() }
-
-    val usableTrackPx = (trackHeightPx - fixedThumbHeightPx).coerceAtLeast(1f)
-
-    val listProgress by remember(totalCount) {
-        derivedStateOf {
-            val total = totalCount
-            if (total <= 1) 0f
-            else {
-                val index = lazyListState.firstVisibleItemIndex
-                val maxIndex = (total - 1).coerceAtLeast(1)
-                (index.toFloat() / maxIndex.toFloat()).coerceIn(0f, 1f)
-            }
-        }
-    }
-
-    LaunchedEffect(isDragging, listProgress) {
-        if (!isDragging) {
-            dragProgress = listProgress
-        }
-    }
-
-    // Safety: ensure dragging state is reset if Composable leaves composition
-    DisposableEffect(Unit) {
-        onDispose {
-            isDragging = false
-        }
-    }
-
-    val effectiveProgress = if (isDragging) dragProgress else listProgress
-    val thumbOffsetPx = usableTrackPx * effectiveProgress
-    val thumbOffsetDp = with(density) { thumbOffsetPx.toDp() }
-
-    // Alpha animation: responsive to dragging and scrolling, subtle hint when resting
-    val isScrollInProgress = lazyListState.isScrollInProgress
-    val targetAlpha = when {
-        isDragging -> 1f
-        isScrollInProgress -> 0.9f
-        else -> 0.22f
-    }
-    val scrollbarAlpha by animateFloatAsState(
-        targetValue = targetAlpha,
-        animationSpec = tween(durationMillis = 200),
-        label = "fast_scrollbar_alpha"
-    )
-
-    val thumbWidth by animateDpAsState(
-        targetValue = if (isDragging) 7.dp else 4.5.dp,
-        animationSpec = tween(durationMillis = 150),
-        label = "thumb_width"
-    )
-
-    val currentTotalCount by rememberUpdatedState(totalCount)
-    val currentUsableTrackPx by rememberUpdatedState(usableTrackPx)
-
-    // Outer container: purely a narrow, transparent layout anchor along the right screen edge.
-    // Has NO pointerInput on the container so it NEVER intercepts clicks for items or speaker buttons!
-    Box(
-        modifier = modifier
-            .width(26.dp)
-            .onSizeChanged { size ->
-                trackHeightPx = size.height.toFloat()
-            },
-        contentAlignment = Alignment.TopEnd
-    ) {
-        // Track background line (purely visual)
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 4.dp)
-                .fillMaxHeight()
-                .width(3.dp)
-                .graphicsLayer(alpha = scrollbarAlpha * 0.45f)
-                .clip(CircleShape)
-                .background(GeoOnSurfaceVariant.copy(alpha = 0.15f))
-        )
-
-        // Draggable Thumb Handle:
-        // Placed ONLY at thumbOffsetDp with fixedThumbHeightDp.
-        // pointerInput is ONLY on this handle, so the rest of the screen is 100% free of touch interception!
-        var lastScrolledItem by remember { mutableIntStateOf(-1) }
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .offset(y = thumbOffsetDp)
-                .size(width = 26.dp, height = fixedThumbHeightDp)
-                .pointerInput(Unit) {
-                    try {
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                isDragging = true
-                                lastScrolledItem = -1
-                            },
-                            onDragEnd = {
-                                isDragging = false
-                                lastScrolledItem = -1
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                                lastScrolledItem = -1
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                val usable = currentUsableTrackPx
-                                if (usable > 0f) {
-                                    val currentY = dragProgress * usable
-                                    val newY = (currentY + dragAmount).coerceIn(0f, usable)
-                                    val newProgress = (newY / usable).coerceIn(0f, 1f)
-                                    dragProgress = newProgress
-                                    val total = currentTotalCount
-                                    if (total > 0) {
-                                        val targetItem = (newProgress * (total - 1)).roundToInt().coerceIn(0, total - 1)
-                                        if (targetItem != lastScrolledItem) {
-                                            lastScrolledItem = targetItem
-                                            coroutineScope.launch {
-                                                lazyListState.scrollToItem(targetItem)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        )
-                    } finally {
-                        // GUARANTEED to execute on release, cancel, or coroutine cancellation!
-                        isDragging = false
-                        lastScrolledItem = -1
-                    }
-                },
-            contentAlignment = Alignment.CenterEnd
-        ) {
-            // Visual Thumb Pill
-            Box(
-                modifier = Modifier
-                    .padding(end = 3.dp)
-                    .size(width = thumbWidth, height = fixedThumbHeightDp)
-                    .graphicsLayer(alpha = scrollbarAlpha)
-                    .shadow(elevation = if (isDragging) 4.dp else 1.dp, shape = CircleShape)
-                    .clip(CircleShape)
-                    .background(if (isDragging) GeoPrimary else GeoPrimary.copy(alpha = 0.85f))
-            )
-        }
-
-        // Horizontal floating date badge pill:
-        // Appears ONLY while the user is actively grabbing/dragging the thumb!
-        // Immediately disappears when released.
-        if (isDragging) {
-            val itemDateText = if (historyList.isNotEmpty()) {
-                val idx = (effectiveProgress * (historyList.size - 1)).roundToInt().coerceIn(0, historyList.size - 1)
-                HistoryFormatterCache.formatShortDate(historyList[idx].timestamp)
-            } else ""
-
-            if (itemDateText.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = (-32).dp, y = (thumbOffsetDp + (fixedThumbHeightDp - 28.dp) / 2).coerceAtLeast(0.dp))
-                        .wrapContentSize(unbounded = true)
-                        .shadow(elevation = 6.dp, shape = RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (GeoIsBoldTheme) GeoSurfaceVariant else MaterialTheme.colorScheme.surface)
-                        .border(1.dp, GeoPrimary.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = itemDateText,
-                        style = TextStyle(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = GeoPrimary
-                        ),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
+            com.example.ui.components.CapsuleLabel(label)
         }
     }
 }
@@ -1860,7 +1588,7 @@ private fun QuickScrollFloatingDock(
         modifier = modifier
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = ControlMetrics.dialog,
             color = if (GeoIsBoldTheme) GeoSurfaceVariant else MaterialTheme.colorScheme.surface,
             tonalElevation = 6.dp,
             shadowElevation = 8.dp,

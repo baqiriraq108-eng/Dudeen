@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -341,12 +342,12 @@ fun HistoryHeaderRow(
         if (hasItems) {
             OutlinedButton(
                 onClick = onRequestClear,
-                shape = RoundedCornerShape(10.dp),
+                shape = ControlMetrics.shape,
                 border = BorderStroke(1.dp, GeoBorder),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = GeoOnSurface),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier
-                    .height(34.dp)
+                    .height(ControlMetrics.compact)
                     .testTag("clear_history_button")
             ) {
                 Icon(
@@ -394,13 +395,13 @@ fun HistorySearchBar(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .height(36.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .height(ControlMetrics.standard)
+                .clip(ControlMetrics.shape)
                 .background(GeoSurfaceVariant)
                 .border(
                     1.dp,
                     if (GeoIsBoldTheme) GeoGlowColor.copy(alpha = 0.5f) else GeoBorder,
-                    RoundedCornerShape(8.dp)
+                    ControlMetrics.shape
                 )
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -489,8 +490,8 @@ fun HistorySearchBar(
         // Dedicated Search Action Button next to search input
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .size(ControlMetrics.standard)
+                .clip(ControlMetrics.shape)
                 .background(GeoPrimary)
                 .clickable {
                     onSearchTrigger()
@@ -511,13 +512,13 @@ fun HistorySearchBar(
         // Sort Icon Button
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .size(ControlMetrics.standard)
+                .clip(ControlMetrics.shape)
                 .background(if (isSortActive) GeoPrimaryContainer else GeoSurfaceVariant)
                 .border(
                     1.dp,
                     if (isSortActive) GeoPrimary else if (GeoIsBoldTheme) GeoGlowColor.copy(alpha = 0.5f) else GeoBorder,
-                    RoundedCornerShape(8.dp)
+                    ControlMetrics.shape
                 )
                 .clickable(onClick = onOpenSortSheet)
                 .testTag("history_sort_button"),
@@ -542,63 +543,9 @@ fun HistoryFilterPills(
 ) {
     val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
     val categories = remember(strings) { strings.historyCategories() }
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .testTag("history_filter_bar"),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, GeoBorder.copy(alpha = 0.8f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp)
-                .clip(CircleShape)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            categories.forEachIndexed { index, title ->
-                val isSelected = selectedFilterIndex == index
-                val bgColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-                val borderColor = if (isSelected) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-                } else {
-                    Color.Transparent
-                }
-                val contentTint = if (isSelected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-
-                Surface(
-                    onClick = { onFilterChanged(index) },
-                    shape = CircleShape,
-                    color = bgColor,
-                    border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .testTag("history_filter_$index")
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = title,
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = contentTint,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
-        }
+    Box(modifier.padding(vertical = 4.dp).testTag("history_filter_bar")) {
+        TableCapsules(categories, selectedFilterIndex, onFilterChanged,
+            tag = { "history_filter_$it" })
     }
 }
 
@@ -614,7 +561,7 @@ fun HistoryEmptyCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(10.dp),
+        shape = ControlMetrics.shape,
         border = BorderStroke(1.dp, GeoBorder),
         colors = CardDefaults.cardColors(containerColor = GeoSurfaceVariant.copy(alpha = 0.4f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
@@ -657,12 +604,12 @@ fun HistoryEmptyCard(
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = onResetSearch,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ControlMetrics.shape,
                     border = BorderStroke(1.dp, GeoBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = GeoOnSurface),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     modifier = Modifier
-                        .height(34.dp)
+                        .height(ControlMetrics.compact)
                         .testTag("reset_history_search_button")
                 ) {
                     Icon(
@@ -694,7 +641,7 @@ fun ClearHistoryConfirmDialog(
     val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(14.dp),
+        shape = ControlMetrics.dialog,
         containerColor = GeoSurface,
         icon = {
             Icon(
@@ -726,8 +673,8 @@ fun ClearHistoryConfirmDialog(
                     onClick = onDismiss,
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp),
-                    shape = RoundedCornerShape(10.dp),
+                        .height(ControlMetrics.standard),
+                    shape = ControlMetrics.shape,
                     border = BorderStroke(1.dp, GeoBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = GeoOnSurface),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
@@ -744,9 +691,9 @@ fun ClearHistoryConfirmDialog(
                     onClick = onConfirm,
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(ControlMetrics.standard)
                         .testTag("confirm_clear_history"),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ControlMetrics.shape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
@@ -775,7 +722,7 @@ fun DeleteHistoryItemConfirmDialog(
     val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(14.dp),
+        shape = ControlMetrics.dialog,
         containerColor = GeoSurface,
         icon = {
             Icon(
@@ -807,8 +754,8 @@ fun DeleteHistoryItemConfirmDialog(
                     onClick = onDismiss,
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp),
-                    shape = RoundedCornerShape(10.dp),
+                        .height(ControlMetrics.standard),
+                    shape = ControlMetrics.shape,
                     border = BorderStroke(1.dp, GeoBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = GeoOnSurface),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
@@ -825,9 +772,9 @@ fun DeleteHistoryItemConfirmDialog(
                     onClick = onConfirm,
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(ControlMetrics.standard)
                         .testTag("confirm_delete_history_item"),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ControlMetrics.shape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
@@ -1031,7 +978,7 @@ fun HistoryItemCard(
                 .graphicsLayer { clip = false }
                 .clickable(onClick = onClick)
                 .testTag("history_item_${item.id}"),
-            shape = RoundedCornerShape(12.dp),
+            shape = ControlMetrics.shape,
             border = if (GeoIsBoldTheme) {
                 BorderStroke(1.5.dp, GeoCardRibbonColor.copy(alpha = 0.55f))
             } else {
@@ -1214,7 +1161,7 @@ fun HistoryItemCard(
                 .graphicsLayer { clip = false }
                 .clickable(onClick = onClick)
                 .testTag("history_item_${item.id}"),
-            shape = RoundedCornerShape(12.dp),
+            shape = ControlMetrics.shape,
             border = if (GeoIsBoldTheme) {
                 BorderStroke(1.5.dp, GeoCardRibbonColor.copy(alpha = 0.55f))
             } else {
@@ -1390,7 +1337,7 @@ fun HistoryItemCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
+                        .height(ControlMetrics.standard)
                         .horizontalScroll(conjugationsScrollState),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1642,7 +1589,7 @@ fun HistoryItemCard(
                 .graphicsLayer { clip = false }
                 .clickable(onClick = onClick)
                 .testTag("history_item_${item.id}"),
-            shape = RoundedCornerShape(12.dp),
+            shape = ControlMetrics.shape,
             border = if (GeoIsBoldTheme) {
                 BorderStroke(1.5.dp, GeoCardRibbonColor.copy(alpha = 0.55f))
             } else {
@@ -1816,7 +1763,7 @@ fun HistoryItemCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
+                        .height(ControlMetrics.standard)
                         .horizontalScroll(declensionsScrollState),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2081,7 +2028,7 @@ fun AdjektivHistoryCard(
             .graphicsLayer { clip = false }
             .clickable(onClick = onClick)
             .testTag("history_item_${item.id}"),
-        shape = RoundedCornerShape(12.dp),
+        shape = ControlMetrics.shape,
         border = if (GeoIsBoldTheme) {
             BorderStroke(1.5.dp, GeoCardRibbonColor.copy(alpha = 0.55f))
         } else {

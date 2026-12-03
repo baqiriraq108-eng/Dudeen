@@ -35,6 +35,42 @@ class NotebookRenameAndBackupTest {
     }
 
     @Test
+    fun latestSearchSurvivesStaleMirrorAndCombinedHistoryImport() {
+        val mirrorDirectory = File(application.cacheDir, "stale-mirror").apply { mkdirs() }
+        val mirror = BackupFolder(Uri.fromFile(mirrorDirectory).toString(), "Mirror", isPrimary = true)
+        val prefs = application.getSharedPreferences("notebook_backup_folders_prefs", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("registered_backup_folders_json", org.json.JSONArray().put(
+            org.json.JSONObject().put("uriString", mirror.uriString).put("displayName", "Mirror")
+                .put("isPrimary", true).put("isReachable", true)
+        ).toString()).commit()
+        backupManager = NotebookBackupManager(application, notebookRepository)
+        notebookRepository.backupManager = backupManager
+
+        val active = notebookRepository.getActiveNotebook()
+        val second = notebookRepository.createNotebook("Second")
+        val secondOnly = WordHistoryEntity(id = 1, word = "Schule", type = "Nomen")
+        assertTrue(notebookRepository.saveNotebookHistoryLocalOnly(second.id, listOf(secondOnly)))
+        notebookRepository.setActiveNotebookId(active.id)
+        val latest = WordHistoryEntity(id = 1, word = "Buch", type = "Nomen", manualTranslation = "كتاب")
+        assertTrue(notebookRepository.appendOrUpdateItemInActiveHistory(latest))
+
+        val staleJson = notebookRepository.buildNotebookJsonString(active.id, emptyList())
+        assertTrue(backupManager.writeNotebookJsonToFolder(mirror, active.name, staleJson))
+        assertEquals(listOf("Buch"), notebookRepository.loadActiveHistory().map { it.word })
+        assertEquals(setOf("Buch", "Schule"), notebookRepository.loadNotebookHistory(second.id).map { it.word }.toSet())
+        assertTrue(notebookRepository.loadSystemBackupHistory(active.id).any { it.word == "Buch" })
+
+        val single = notebookRepository.parseImportedJson(notebookRepository.exportNotebookToJsonString(active.id))
+            as com.example.data.notebook.ImportedJsonResult.SingleNotebook
+        assertEquals("كتاب", single.words.single().manualTranslation)
+
+        val file = File(application.cacheDir, "all-notebooks.json")
+        file.writeText(notebookRepository.exportNotebooksCombinedJsonString(listOf(active.id, second.id)))
+        val loaded = com.example.data.local.ExternalHistoryStorage(application).readHistoryFromUri(Uri.fromFile(file))
+        assertEquals(setOf("Buch", "Schule"), loaded.map { it.word }.toSet())
+    }
+
+    @Test
     fun testRenameDefaultNotebookNeverCrashes() {
         val initialActive = notebookRepository.getActiveNotebook()
         assertNotNull(initialActive)

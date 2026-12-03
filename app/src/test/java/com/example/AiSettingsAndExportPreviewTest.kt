@@ -231,7 +231,10 @@ class AiSettingsAndExportPreviewTest {
         assertEquals(1, refreshGeminiCount)
         composeTestRule.onNodeWithTag("model_filter_chip").assertIsDisplayed()
 
-        // Toggle filter off to expose Gemini 2.5 Pro and search for "Pro"
+        // All models are visible initially. Toggle the optional Flash filter on and off.
+        composeTestRule.onNodeWithTag("model_filter_chip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Gemini 2.5 Pro").assertDoesNotExist()
         composeTestRule.onNodeWithTag("model_filter_chip").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("model_search_input").performTextInput("Pro")

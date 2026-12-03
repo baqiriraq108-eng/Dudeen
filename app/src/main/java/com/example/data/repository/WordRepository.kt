@@ -20,6 +20,8 @@ import com.example.data.model.WordDeclensionResult
 import com.example.data.model.withResolvedSentenceExamples
 import com.example.data.model.withResolvedWordExamples
 import com.example.data.remote.GeminiCatalogHttpResult
+import com.example.data.remote.GeminiExecutionException
+import com.example.data.GenerationErrorState
 import com.example.data.remote.GeminiDeclensionService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -226,12 +228,7 @@ class WordRepository @JvmOverloads constructor(
             } else {
                 CatalogUiState.MissingKey
             }
-            snapshot.validModels.isNotEmpty() -> CatalogUiState.CachedFallback(
-                reason = CatalogFallbackReason.OFFLINE,
-                cachedAtMillis = snapshot.fetchedAtMillis,
-                isStale = snapshot.isStale,
-                keySource = keySource
-            )
+            snapshot.validModels.isNotEmpty() -> CatalogUiState.Saved(snapshot.fetchedAtMillis)
             else -> null
         } ?: CatalogUiState.EmptyCompatible(hasPreviousCache = false)
 
@@ -248,7 +245,8 @@ class WordRepository @JvmOverloads constructor(
     }
 
     suspend fun refreshGeminiModelsWithState(
-        apiKeyOverride: String? = null
+        apiKeyOverride: String? = null,
+        onPartial: suspend (List<AiModelInfo>) -> Unit = {}
     ): GeminiCatalogSyncResult = withContext(ioDispatcher) {
         val userSavedKey = apiKeyManager.getUserEnteredGeminiKey().trim()
         val builtInKey = apiKeyManager.getBuiltInGeminiKey()
@@ -297,27 +295,22 @@ class WordRepository @JvmOverloads constructor(
             )
         }
 
-        when (val httpResult = geminiService.fetchGeminiModelsPaginated(effectiveKey, keySource)) {
+        when (val httpResult = geminiService.fetchGeminiModelsPaginated(effectiveKey, keySource) { json ->
+            onPartial(apiKeyManager.parseGeminiModelsJson(json))
+        }) {
             is GeminiCatalogHttpResult.Success -> {
                 val parsedModels = apiKeyManager.parseGeminiModelsJson(httpResult.aggregatedModelsJson)
                 if (parsedModels.isEmpty()) {
-                    // EmptyCompatible must NOT destroy a valid cache or clobber user's saved Default
-                    val hasPreviousCache = snapshot.validModels.isNotEmpty()
-                    val currentActive = apiKeyManager.getActiveModel(ModelProvider.GEMINI)
-                    val preservedSelection = if (hasPreviousCache && snapshot.validModels.any { it.id.equals(currentActive, ignoreCase = true) }) {
-                        currentActive
-                    } else if (hasPreviousCache) {
-                        apiKeyManager.repairSelectedGeminiModel(snapshot.validModels, currentActive, snapshot.invalidatedModels.keys)
-                    } else {
-                        if (!isUnsavedKey) {
-                            apiKeyManager.saveActiveWorkingModel("", ModelProvider.GEMINI)
-                        }
-                        ""
+                    inMemoryLiveGeminiCatalog = emptyList()
+                    inMemoryLiveKeyFingerprint = activeFp
+                    if (!isUnsavedKey) {
+                        apiKeyManager.saveGeminiCatalogSnapshot(httpResult.aggregatedModelsJson, effectiveKey, clock.nowMillis())
+                        apiKeyManager.saveActiveWorkingModel("", ModelProvider.GEMINI)
                     }
                     return@withContext GeminiCatalogSyncResult(
-                        models = if (hasPreviousCache) snapshot.validModels else emptyList(),
-                        catalogState = CatalogUiState.EmptyCompatible(hasPreviousCache = hasPreviousCache),
-                        repairedSelectedModel = preservedSelection,
+                        models = emptyList(),
+                        catalogState = CatalogUiState.EmptyCompatible(hasPreviousCache = false),
+                        repairedSelectedModel = "",
                         isUnsavedKey = isUnsavedKey,
                         showSaveKeyHint = false,
                         isKeyChangedFallback = keyChanged,
@@ -456,19 +449,12 @@ class WordRepository @JvmOverloads constructor(
     }
 
     suspend fun refreshOpenRouterModels(apiKey: String = getOpenRouterApiKey()): Result<List<AiModelInfo>> {
-        val result = geminiService.fetchOpenRouterModelsFromApi(apiKey)
-        return if (result.isSuccess) {
-            val json = result.getOrNull().orEmpty()
-            apiKeyManager.saveCachedOpenRouterModels(json)
-            val parsedModels = apiKeyManager.parseOpenRouterModelsJson(json)
-            Result.success(parsedModels)
-        } else {
-            val cached = apiKeyManager.getCachedOpenRouterModels()
-            val exception = result.exceptionOrNull() ?: Exception("Modelle konnten nicht online geladen werden")
-            if (cached.isNotEmpty()) {
-                Result.success(cached)
-            } else {
-                Result.failure(exception)
+        return withContext(ioDispatcher) {
+            geminiService.fetchOpenRouterModelsFromApi(apiKey).mapCatching { json ->
+                val models = apiKeyManager.parseOpenRouterModelsJson(json)
+                require(org.json.JSONObject(json).has("data")) { "Invalid OpenRouter catalog" }
+                apiKeyManager.saveCachedOpenRouterModels(json)
+                models
             }
         }
     }
@@ -604,6 +590,7 @@ class WordRepository @JvmOverloads constructor(
             if (existingEntity != null) {
                 historyMutex.withLock {
                     if (startingNotebookId == null || notebookRepository?.getActiveNotebookId() == startingNotebookId) {
+                        saveNotebookResult(startingNotebookId, existingEntity)
                         runCatching { recordSearchQuery(existingEntity.word, type) }
                     }
                 }
@@ -632,6 +619,7 @@ class WordRepository @JvmOverloads constructor(
                     memoryGrammarCache[buildCacheKey("${startingNotebookId.orEmpty()}_${localExisting.word}", type, translationLang)] = parsedLocal
                     historyMutex.withLock {
                         if (startingNotebookId == null || notebookRepository?.getActiveNotebookId() == startingNotebookId) {
+                            saveNotebookResult(startingNotebookId, localExisting)
                             runCatching { recordSearchQuery(localExisting.word, type) }
                         }
                     }
@@ -650,6 +638,12 @@ class WordRepository @JvmOverloads constructor(
         val savedDefaultModel = apiKeyManager.getDefaultModel(provider)
         val savedActiveModel = apiKeyManager.getActiveModel(provider)
         var effectiveRequestedModel = savedDefaultModel.ifBlank { savedActiveModel }
+        if (provider == ModelProvider.OPENROUTER) {
+            val catalog = if (apiKeyManager.isOpenRouterCacheValid()) apiKeyManager.getCachedOpenRouterModels()
+                else refreshOpenRouterModels(apiKey).getOrThrow()
+            effectiveRequestedModel = catalog.firstOrNull { it.id == effectiveRequestedModel }?.id
+                ?: catalog.firstOrNull()?.id ?: throw java.io.IOException("No verified free OpenRouter models")
+        }
 
         val failoverNotice: FailoverSwitchNotice? = null
         var usedModelId = savedActiveModel.ifBlank { effectiveRequestedModel }
@@ -673,11 +667,15 @@ class WordRepository @JvmOverloads constructor(
                 keyMismatch -> emptyList()
                 else -> snapshot.validModels
             }
-            if (failoverModels.isEmpty() && apiKey.isNotBlank() && geminiService.checkNetworkAvailable()) {
-                val coldSync = runCatching { refreshGeminiModelsWithState(apiKey) }.getOrNull()
-                if (coldSync != null && coldSync.models.isNotEmpty()) {
+            if (failoverModels.isEmpty() && apiKey.isNotBlank()) {
+                val coldSync = refreshGeminiModelsWithState(apiKey)
+                if (coldSync.models.isNotEmpty() && (!keyMismatch || coldSync.isFromLiveServer)) {
                     failoverModels = coldSync.models
                 }
+            }
+            if (failoverModels.isEmpty()) {
+                throw GeminiExecutionException(GenerationErrorState.ModelNotFound(savedActiveModel),
+                    "No compatible Gemini model in the available catalog")
             }
             val invalidatedSet = if (hasLiveForKey || (inMemoryLiveGeminiCatalog != null && inMemoryLiveKeyFingerprint == activeFp)) {
                 sessionInvalidatedIds.toSet()
@@ -754,12 +752,13 @@ class WordRepository @JvmOverloads constructor(
             }
             fetchOutcome.grammarResult
         } else {
+            usedModelId = effectiveRequestedModel
             geminiService.fetchGrammar(
                 word = word,
                 type = type,
                 apiKey = apiKey,
                 provider = provider,
-                selectedModelId = savedDefaultModel.ifBlank { savedActiveModel },
+                selectedModelId = effectiveRequestedModel,
                 translationLang = translationLang
             )
         }
@@ -873,6 +872,7 @@ class WordRepository @JvmOverloads constructor(
                 if (existingInPrimary != null) {
                     // Rule 1: The resolved base word/sentence ALREADY exists in the active Primary record.
                     // Do NOT duplicate it in Primary or Backup Storage, and do NOT change its position or timestamp!
+                    saveNotebookResult(startingNotebookId, existingInPrimary)
                     runCatching { recordSearchQuery(existingInPrimary.word, type) }
                 } else {
                     // Truly new entry: preserve any manualTranslation from backup history if previously saved
@@ -890,12 +890,14 @@ class WordRepository @JvmOverloads constructor(
                         entity
                     }
 
-                    val insertedId = runCatching { historyDao.insert(entityToSave) }.getOrDefault(0L)
+                    val insertedId = historyDao.insert(entityToSave)
                     val savedEntity = entityToSave.copy(id = insertedId)
+                    saveNotebookResult(startingNotebookId, savedEntity)
                     externalHistoryStorage?.appendIfAbsent(savedEntity)
-                    notebookRepository?.appendOrUpdateItemInActiveHistory(savedEntity)
                     runCatching { recordSearchQuery(cleanResultWord, type) }
                 }
+            } else {
+                saveNotebookResult(startingNotebookId, entity)
             }
         }
 
@@ -907,6 +909,13 @@ class WordRepository @JvmOverloads constructor(
             isAutoPersisted = autoPersisted,
             healedInPlace = healedInPlace
         )
+    }
+
+    private fun saveNotebookResult(notebookId: String?, item: WordHistoryEntity) {
+        val notebooks = notebookRepository ?: return
+        if (!notebooks.appendOrUpdateItemInNotebook(notebookId ?: notebooks.getActiveNotebookId(), item)) {
+            throw java.io.IOException("Could not save the search result to the notebook")
+        }
     }
 
     /**
@@ -1165,7 +1174,7 @@ class WordRepository @JvmOverloads constructor(
             val currentNotebookItems = notebookRepository?.loadActiveHistory()
                 ?: runCatching { historyDao.getAllHistoryList() }.getOrElse { emptyList() }
             val list = if (replace) {
-                importedItems
+                notebookRepository?.mergeImportedHistory(importedItems) ?: importedItems
             } else {
                 // Merge cumulatively into active notebook preserving existing positions/timestamps
                 notebookRepository?.mergeItemsCumulatively(currentNotebookItems, importedItems) ?: run {
@@ -1181,7 +1190,9 @@ class WordRepository @JvmOverloads constructor(
             }
 
             // Save strictly to the active notebook and cumulatively sync backups
-            notebookRepository?.saveActiveHistory(list, triggerBackup = true)
+            if (notebookRepository?.saveActiveHistory(list, triggerBackup = true) == false) {
+                return@withContext 0
+            }
 
             // Reload Room with active notebook items only
             runCatching { historyDao.replaceAllHistory(list) }

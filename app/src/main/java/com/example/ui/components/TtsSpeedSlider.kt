@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -179,7 +180,7 @@ fun HoldRepeatStepButton(
     enabled: Boolean = true,
     initialDelayMillis: Long = 220L,
     repeatIntervalMillis: Long = 100L,
-    shape: Shape = RoundedCornerShape(10.dp),
+    shape: Shape = ControlMetrics.shape,
     containerColor: Color = GeoSurface,
     activeContainerColor: Color = GeoPrimary.copy(alpha = 0.16f),
     borderColor: Color = GeoPrimary.copy(alpha = 0.35f),
@@ -271,8 +272,9 @@ fun SpeechSpeedSelectionDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        com.example.ui.theme.FrostedWindowBackdrop()
         Card(
-            shape = RoundedCornerShape(14.dp),
+            shape = ControlMetrics.panel,
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainer
             ),
@@ -316,7 +318,7 @@ fun SpeechSpeedSelectionDialog(
                                 val isSelected = (round(tempSpeed * 20f) == round(preset * 20f))
                                 Surface(
                                     onClick = { tempSpeed = preset },
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ControlMetrics.shape,
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     border = BorderStroke(
                                         if (isSelected) 1.5.dp else 1.dp,
@@ -324,7 +326,7 @@ fun SpeechSpeedSelectionDialog(
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(38.dp)
+                                        .height(ControlMetrics.standard)
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -386,13 +388,13 @@ fun SpeechSpeedSelectionDialog(
                                 tempSpeed = stepSpeechSpeed(tempSpeed, -SPEECH_SPEED_STEP)
                             },
                             enabled = canDecreaseCustom,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             borderColor = GeoBorder,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(40.dp)
+                                .height(ControlMetrics.standard)
                                 .testTag("grammar_speed_minus")
                         ) {
                             Icon(
@@ -404,12 +406,12 @@ fun SpeechSpeedSelectionDialog(
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             color = MaterialTheme.colorScheme.surfaceContainerLowest,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
                             modifier = Modifier
                                 .width(96.dp)
-                                .height(40.dp)
+                                .height(ControlMetrics.standard)
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -432,13 +434,13 @@ fun SpeechSpeedSelectionDialog(
                                 tempSpeed = stepSpeechSpeed(tempSpeed, +SPEECH_SPEED_STEP)
                             },
                             enabled = canIncreaseCustom,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             borderColor = GeoBorder,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(40.dp)
+                                .height(ControlMetrics.standard)
                                 .testTag("grammar_speed_plus")
                         ) {
                             Icon(
@@ -459,12 +461,12 @@ fun SpeechSpeedSelectionDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, GeoBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
+                            .height(ControlMetrics.standard),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         AutoSizingText(
@@ -485,14 +487,14 @@ fun SpeechSpeedSelectionDialog(
                             onConfirmSpeed(tempSpeed)
                             onDismiss()
                         },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
+                            .height(ControlMetrics.standard),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         AutoSizingText(
@@ -548,7 +550,7 @@ fun SmoothLinearSpeedSlider(
     val haloColor = GeoPrimary.copy(alpha = if (isDragging) 0.24f else 0.14f)
 
     BoxWithConstraints(
-        modifier = modifier.height(34.dp),
+        modifier = modifier.height(ControlMetrics.compact),
         contentAlignment = Alignment.Center
     ) {
         val density = LocalDensity.current
@@ -680,7 +682,7 @@ fun SprechTempoControl(
     }
 
     Card(
-        shape = RoundedCornerShape(12.dp),
+        shape = ControlMetrics.shape,
         border = BorderStroke(1.dp, GeoBorder),
         colors = CardDefaults.cardColors(
             containerColor = GeoSurfaceVariant
@@ -762,9 +764,9 @@ fun SprechTempoControl(
                 modifier = Modifier
                     .width(56.dp)
                     .height(28.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(ControlMetrics.shape)
                     .background(GeoPrimary.copy(alpha = 0.12f))
-                    .border(1.dp, GeoPrimary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .border(1.dp, GeoPrimary.copy(alpha = 0.35f), ControlMetrics.shape)
                     .clickable { showSpeedDialog = true }
                     .padding(horizontal = 4.dp)
                     .testTag("sprech_tempo_value")
@@ -850,9 +852,9 @@ fun TtsSpeedSlider(
             modifier = Modifier
                 .width(54.dp)
                 .height(28.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(ControlMetrics.shape)
                 .background(GeoPrimary.copy(alpha = 0.12f))
-                .border(1.dp, GeoPrimary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                .border(1.dp, GeoPrimary.copy(alpha = 0.35f), ControlMetrics.shape)
                 .clickable { showSpeedDialog = true }
                 .padding(horizontal = 4.dp)
                 .testTag("tts_speed_value_label")

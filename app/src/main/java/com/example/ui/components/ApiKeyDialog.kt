@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -189,14 +190,14 @@ fun ApiKeyDialog(
     var translationLanguageDropdownExpanded by remember { mutableStateOf(false) }
     var voiceLanguageDropdownExpanded by remember { mutableStateOf(false) }
     var modelSearchQuery by remember { mutableStateOf("") }
-    var showFreeOnly by remember { mutableStateOf(true) }
+    var showFreeOnly by remember(selectedProvider) { mutableStateOf(false) }
 
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
 
     // 3 Distinct Dark/Light Surface Levels matching Export Bottom Sheet
-    val sheetSurface = MaterialTheme.colorScheme.surfaceContainerLow
+    val sheetSurface = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f)
     val cardSurface = MaterialTheme.colorScheme.surfaceContainer
     val controlSurface = MaterialTheme.colorScheme.surfaceContainerHigh
     val accentColor = MaterialTheme.colorScheme.primary
@@ -215,6 +216,7 @@ fun ApiKeyDialog(
                 decorFitsSystemWindows = true
             )
         ) {
+            com.example.ui.theme.FrostedWindowBackdrop()
             val localView = LocalView.current
             val density = LocalDensity.current
             val dialogWindow = (localView.parent as? DialogWindowProvider)?.window
@@ -223,7 +225,7 @@ fun ApiKeyDialog(
                     win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     win.setBackgroundDrawableResource(android.R.color.transparent)
                     win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                    win.setDimAmount(0.84f)
+                    win.setDimAmount(0.46f)
                     @Suppress("DEPRECATION")
                     win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                 }
@@ -346,7 +348,7 @@ fun ApiKeyDialog(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(ControlMetrics.shape)
                                     .background(cardSurface)
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -365,8 +367,8 @@ fun ApiKeyDialog(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(40.dp)
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .height(ControlMetrics.standard)
+                                                .clip(ControlMetrics.shape)
                                                 .background(controlSurface)
                                                 .clickable { providerDropdownExpanded = true }
                                                 .padding(horizontal = 12.dp)
@@ -400,7 +402,7 @@ fun ApiKeyDialog(
                                         DropdownMenu(
                                             expanded = providerDropdownExpanded,
                                             onDismissRequest = { providerDropdownExpanded = false },
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = ControlMetrics.shape,
                                             containerColor = cardSurface,
                                             border = BorderStroke(1.dp, dividerColor)
                                         ) {
@@ -451,16 +453,14 @@ fun ApiKeyDialog(
 
                                 // B. Active Model Searchable & Filterable Dropdown
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val modelControlHeight = ControlMetrics.standard
                                     val activeModelInfo = availableModels.find { it.id.equals(selectedModel, ignoreCase = true) }
                                     val effectiveId = if (selectedModel.isNotBlank()) {
                                         selectedModel
                                     } else if (availableModels.isNotEmpty()) {
                                         availableModels.first().id
                                     } else {
-                                        when (selectedProvider) {
-                                            ModelProvider.OPENROUTER -> "openrouter/free"
-                                            else -> strings.noModelsFound
-                                        }
+                                        strings.noModelsFound
                                     }
                                     SheetSectionLabel(
                                         icon = providerIconFor(selectedProvider),
@@ -473,8 +473,8 @@ fun ApiKeyDialog(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .defaultMinSize(minHeight = 44.dp)
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .defaultMinSize(minHeight = modelControlHeight)
+                                                .clip(ControlMetrics.shape)
                                                 .background(controlSurface)
                                                 .clickable {
                                                     modelDropdownExpanded = true
@@ -508,6 +508,17 @@ fun ApiKeyDialog(
                                             )
                                         }
 
+                                        val filteredModels = remember(availableModels, modelSearchQuery, showFreeOnly, selectedProvider) {
+                                            availableModels.filter { model ->
+                                                val matchesQuery = model.name.contains(modelSearchQuery, ignoreCase = true) ||
+                                                    model.id.contains(modelSearchQuery, ignoreCase = true)
+                                                val matchesTier = !showFreeOnly || when (selectedProvider) {
+                                                    ModelProvider.OPENROUTER -> model.isFreeTier
+                                                    ModelProvider.GEMINI -> com.example.data.ApiKeyManager.isFlashOrLiteModelId(model.id)
+                                                }
+                                                matchesQuery && matchesTier
+                                            }
+                                        }
                                         // Searchable & Filterable Model Popup with Live Refresh button inside dropdown
                                         DropdownMenu(
                                             expanded = modelDropdownExpanded,
@@ -515,7 +526,7 @@ fun ApiKeyDialog(
                                                 modelDropdownExpanded = false
                                                 modelSearchQuery = ""
                                             },
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = ControlMetrics.shape,
                                             containerColor = cardSurface,
                                             border = BorderStroke(1.dp, dividerColor),
                                             modifier = Modifier
@@ -551,8 +562,8 @@ fun ApiKeyDialog(
                                                             Row(
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()
-                                                                    .height(38.dp)
-                                                                    .clip(RoundedCornerShape(10.dp))
+                                                                    .height(modelControlHeight)
+                                                                    .clip(ControlMetrics.shape)
                                                                     .background(controlSurface)
                                                                     .padding(horizontal = 10.dp),
                                                                 verticalAlignment = Alignment.CenterVertically,
@@ -603,8 +614,8 @@ fun ApiKeyDialog(
                                                         },
                                                         enabled = !isRefreshingModels,
                                                         modifier = Modifier
-                                                            .minimumInteractiveComponentSize()
-                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .size(modelControlHeight)
+                                                            .clip(ControlMetrics.shape)
                                                             .background(controlSurface)
                                                             .testTag("dropdown_refresh_models_button")
                                                     ) {
@@ -625,21 +636,6 @@ fun ApiKeyDialog(
                                                     }
                                                 }
 
-                                                val filteredModels = availableModels.filter { model ->
-                                                    val matchesSearch = modelSearchQuery.isBlank() ||
-                                                        model.name.contains(modelSearchQuery, ignoreCase = true) ||
-                                                        model.id.contains(modelSearchQuery, ignoreCase = true)
-                                                    val matchesFree = when {
-                                                        selectedProvider == ModelProvider.OPENROUTER && showFreeOnly -> model.isFreeTier
-                                                        selectedProvider == ModelProvider.GEMINI && showFreeOnly ->
-                                                            model.isFreeTier ||
-                                                                model.id.contains("flash", ignoreCase = true) ||
-                                                                model.id.contains("lite", ignoreCase = true)
-                                                        else -> true
-                                                    }
-                                                    matchesSearch && matchesFree
-                                                }
-
                                                 // Clean Filter Toggle Pill + Count
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
@@ -653,14 +649,14 @@ fun ApiKeyDialog(
                                                     Box(modifier = Modifier.weight(1f)) {
                                                         Row(
                                                             modifier = Modifier
-                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .clip(ControlMetrics.shape)
                                                                 .background(
                                                                     if (showFreeOnly) accentColor.copy(alpha = 0.14f) else controlSurface
                                                                 )
                                                                 .border(
                                                                     width = 1.dp,
                                                                     color = if (showFreeOnly) accentColor.copy(alpha = 0.45f) else Color.Transparent,
-                                                                    shape = RoundedCornerShape(8.dp)
+                                                                    shape = ControlMetrics.shape
                                                                 )
                                                                 .clickable { showFreeOnly = !showFreeOnly }
                                                                 .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -714,21 +710,6 @@ fun ApiKeyDialog(
 
                                             HorizontalDivider(color = dividerColor, thickness = 1.dp)
 
-                                            val filteredModels = availableModels.filter { model ->
-                                                val matchesSearch = modelSearchQuery.isBlank() ||
-                                                    model.name.contains(modelSearchQuery, ignoreCase = true) ||
-                                                    model.id.contains(modelSearchQuery, ignoreCase = true)
-                                                val matchesFree = when {
-                                                    selectedProvider == ModelProvider.OPENROUTER && showFreeOnly -> model.isFreeTier
-                                                    selectedProvider == ModelProvider.GEMINI && showFreeOnly ->
-                                                        model.isFreeTier ||
-                                                            model.id.contains("flash", ignoreCase = true) ||
-                                                            model.id.contains("lite", ignoreCase = true)
-                                                    else -> true
-                                                }
-                                                matchesSearch && matchesFree
-                                            }
-
                                             if (availableModels.isEmpty()) {
                                                 DropdownMenuItem(
                                                     text = {
@@ -757,113 +738,119 @@ fun ApiKeyDialog(
                                                     onClick = {}
                                                 )
                                             } else {
-                                                filteredModels.forEach { model ->
-                                                    val isActiveWorking = model.id.equals(selectedModel, ignoreCase = true)
-                                                    val isDefault = selectedProvider == ModelProvider.GEMINI &&
-                                                        defaultModel.isNotBlank() &&
-                                                        model.id.equals(defaultModel, ignoreCase = true)
-                                                    val hasAnyBadge = isDefault || model.isFreeTier || model.isAlias || model.isPreview
-                                                    DropdownMenuItem(
-                                                        modifier = Modifier
-                                                            .defaultMinSize(minHeight = 48.dp)
-                                                            .testTag("model_row_${model.id}"),
-                                                        trailingIcon = if (isActiveWorking) {
-                                                            {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Check,
-                                                                    contentDescription = strings.activeModelTitle,
-                                                                    tint = accentColor,
-                                                                    modifier = Modifier
-                                                                        .size(16.dp)
-                                                                        .testTag("model_active_checkmark")
-                                                                )
-                                                            }
-                                                        } else {
-                                                            null
-                                                        },
-                                                        text = {
-                                                            Column(
-                                                                modifier = Modifier.fillMaxWidth(),
-                                                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                                                            ) {
-                                                                Row(
-                                                                    verticalAlignment = Alignment.CenterVertically,
-                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                                ) {
+                                                val viewportWidth = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp * 0.88f).coerceAtMost(374.dp)
+                                                androidx.compose.foundation.lazy.LazyColumn(
+                                                    Modifier.width(viewportWidth).height((filteredModels.size.coerceAtMost(4) * 76).dp.coerceAtMost(220.dp))
+                                                ) {
+                                                    items(filteredModels.size, key = { filteredModels[it].id }) { index ->
+                                                        val model = filteredModels[index]
+                                                        val isActiveWorking = model.id.equals(selectedModel, ignoreCase = true)
+                                                        val isDefault = selectedProvider == ModelProvider.GEMINI &&
+                                                            defaultModel.isNotBlank() &&
+                                                            model.id.equals(defaultModel, ignoreCase = true)
+                                                        val hasAnyBadge = isDefault || model.isFreeTier || model.isAlias || model.isPreview
+                                                        DropdownMenuItem(
+                                                            modifier = Modifier
+                                                                .defaultMinSize(minHeight = 48.dp)
+                                                                .testTag("model_row_${model.id}"),
+                                                            trailingIcon = if (isActiveWorking) {
+                                                                {
                                                                     Icon(
-                                                                        imageVector = providerIconFor(model.provider),
-                                                                        contentDescription = null,
-                                                                        tint = if (isActiveWorking) accentColor else mutedText,
-                                                                        modifier = Modifier.size(14.dp)
-                                                                    )
-                                                                    Text(
-                                                                        text = model.name,
-                                                                        fontWeight = if (isActiveWorking || isDefault) FontWeight.SemiBold else FontWeight.Medium,
-                                                                        fontSize = 12.5.sp,
-                                                                        color = if (isActiveWorking) accentColor else primaryText,
-                                                                        maxLines = 2,
-                                                                        overflow = TextOverflow.Ellipsis
+                                                                        imageVector = Icons.Default.Check,
+                                                                        contentDescription = strings.activeModelTitle,
+                                                                        tint = accentColor,
+                                                                        modifier = Modifier
+                                                                            .size(16.dp)
+                                                                            .testTag("model_active_checkmark")
                                                                     )
                                                                 }
-                                                                if (hasAnyBadge) {
-                                                                    @OptIn(ExperimentalLayoutApi::class)
-                                                                    FlowRow(
-                                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                            } else {
+                                                                null
+                                                            },
+                                                            text = {
+                                                                Column(
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                                ) {
+                                                                    Row(
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                                     ) {
-                                                                        if (isDefault) {
-                                                                            CompactModelBadge(
-                                                                                label = strings.defaultBadgeLabel,
-                                                                                bgColor = accentColor.copy(alpha = 0.16f),
-                                                                                fgColor = accentColor,
-                                                                                modifier = Modifier.testTag("model_default_badge")
-                                                                            )
-                                                                        }
-                                                                        if (model.isFreeTier) {
-                                                                            FreeBadge(accentColor = accentColor)
-                                                                        }
-                                                                        if (model.isAlias) {
-                                                                            CompactModelBadge(
-                                                                                label = strings.aliasBadgeLabel,
-                                                                                bgColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
-                                                                                fgColor = MaterialTheme.colorScheme.onTertiaryContainer
-                                                                            )
-                                                                        }
-                                                                        if (model.isPreview) {
-                                                                            CompactModelBadge(
-                                                                                label = strings.previewBadgeLabel,
-                                                                                bgColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                                                                fgColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                                                            )
+                                                                        Icon(
+                                                                            imageVector = providerIconFor(model.provider),
+                                                                            contentDescription = null,
+                                                                            tint = if (isActiveWorking) accentColor else mutedText,
+                                                                            modifier = Modifier.size(14.dp)
+                                                                        )
+                                                                        Text(
+                                                                            text = model.name,
+                                                                            fontWeight = if (isActiveWorking || isDefault) FontWeight.SemiBold else FontWeight.Medium,
+                                                                            fontSize = 12.5.sp,
+                                                                            color = if (isActiveWorking) accentColor else primaryText,
+                                                                            maxLines = 2,
+                                                                            overflow = TextOverflow.Ellipsis
+                                                                        )
+                                                                    }
+                                                                    if (hasAnyBadge) {
+                                                                        @OptIn(ExperimentalLayoutApi::class)
+                                                                        FlowRow(
+                                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                                        ) {
+                                                                            if (isDefault) {
+                                                                                CompactModelBadge(
+                                                                                    label = strings.defaultBadgeLabel,
+                                                                                    bgColor = accentColor.copy(alpha = 0.16f),
+                                                                                    fgColor = accentColor,
+                                                                                    modifier = Modifier.testTag("model_default_badge")
+                                                                                )
+                                                                            }
+                                                                            if (model.provider == ModelProvider.OPENROUTER && model.isFreeTier) {
+                                                                                FreeBadge(accentColor = accentColor)
+                                                                            }
+                                                                            if (model.isAlias) {
+                                                                                CompactModelBadge(
+                                                                                    label = strings.aliasBadgeLabel,
+                                                                                    bgColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                                                                                    fgColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                                                                )
+                                                                            }
+                                                                            if (model.isPreview) {
+                                                                                CompactModelBadge(
+                                                                                    label = strings.previewBadgeLabel,
+                                                                                    bgColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                                                                    fgColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                                                                )
+                                                                            }
                                                                         }
                                                                     }
-                                                                }
-                                                                Text(
-                                                                    text = model.id,
-                                                                    fontSize = 10.5.sp,
-                                                                    fontFamily = FontFamily.Monospace,
-                                                                    color = mutedText,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis
-                                                                )
-                                                                if (model.provider == ModelProvider.OPENROUTER && model.functionalDescription.isNotBlank()) {
                                                                     Text(
-                                                                        text = model.functionalDescription,
-                                                                        fontSize = 11.sp,
+                                                                        text = model.id,
+                                                                        fontSize = 10.5.sp,
+                                                                        fontFamily = FontFamily.Monospace,
                                                                         color = mutedText,
-                                                                        maxLines = 2,
-                                                                        overflow = TextOverflow.Ellipsis,
-                                                                        modifier = Modifier.padding(top = 1.dp)
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
                                                                     )
+                                                                    if (model.provider == ModelProvider.OPENROUTER && model.functionalDescription.isNotBlank()) {
+                                                                        Text(
+                                                                            text = model.functionalDescription,
+                                                                            fontSize = 11.sp,
+                                                                            color = mutedText,
+                                                                            maxLines = 2,
+                                                                            overflow = TextOverflow.Ellipsis,
+                                                                            modifier = Modifier.padding(top = 1.dp)
+                                                                        )
+                                                                    }
                                                                 }
+                                                            },
+                                                            onClick = {
+                                                                onSelectModel(model.id)
+                                                                modelDropdownExpanded = false
+                                                                modelSearchQuery = ""
                                                             }
-                                                        },
-                                                        onClick = {
-                                                            onSelectModel(model.id)
-                                                            modelDropdownExpanded = false
-                                                            modelSearchQuery = ""
-                                                        }
-                                                    )
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -873,7 +860,7 @@ fun ApiKeyDialog(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(ControlMetrics.shape)
                                             .background(controlSurface.copy(alpha = 0.5f))
                                             .padding(horizontal = 10.dp, vertical = 7.dp)
                                             .testTag("active_model_details_box"),
@@ -1033,13 +1020,13 @@ fun ApiKeyDialog(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(44.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .height(ControlMetrics.primary)
+                                                    .clip(ControlMetrics.shape)
                                                     .background(controlSurface)
                                                     .border(
                                                         width = if (isKeyFocused) 1.5.dp else 1.dp,
                                                         color = if (isKeyFocused) accentColor else Color.Transparent,
-                                                        shape = RoundedCornerShape(10.dp)
+                                                        shape = ControlMetrics.shape
                                                     )
                                                     .padding(start = 12.dp, end = 4.dp),
                                                 verticalAlignment = Alignment.CenterVertically
@@ -1105,8 +1092,8 @@ fun ApiKeyDialog(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(40.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .height(ControlMetrics.standard)
+                                            .clip(ControlMetrics.shape)
                                             .background(controlSurface)
                                             .clickable(enabled = isTestEnabled) { onTestKey() }
                                             .padding(horizontal = 12.dp)
@@ -1158,7 +1145,7 @@ fun ApiKeyDialog(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(ControlMetrics.shape)
                                                     .background(pillBg)
                                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
@@ -1189,7 +1176,7 @@ fun ApiKeyDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(ControlMetrics.shape)
                                     .background(cardSurface)
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1206,7 +1193,7 @@ fun ApiKeyDialog(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(ControlMetrics.shape)
                                         .background(accentColor.copy(alpha = 0.12f))
                                         .padding(horizontal = 10.dp, vertical = 4.dp)
                                         .testTag("daily_quota_badge")
@@ -1234,7 +1221,7 @@ fun ApiKeyDialog(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(ControlMetrics.shape)
                                         .background(cardSurface)
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1253,8 +1240,8 @@ fun ApiKeyDialog(
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .height(40.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .height(ControlMetrics.standard)
+                                                        .clip(ControlMetrics.shape)
                                                         .background(controlSurface)
                                                         .clickable { appLanguageDropdownExpanded = true }
                                                         .padding(horizontal = 12.dp)
@@ -1282,7 +1269,7 @@ fun ApiKeyDialog(
                                                 DropdownMenu(
                                                     expanded = appLanguageDropdownExpanded,
                                                     onDismissRequest = { appLanguageDropdownExpanded = false },
-                                                    shape = RoundedCornerShape(12.dp),
+                                                    shape = ControlMetrics.shape,
                                                     containerColor = cardSurface,
                                                     border = BorderStroke(1.dp, dividerColor)
                                                 ) {
@@ -1350,8 +1337,8 @@ fun ApiKeyDialog(
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .height(40.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .height(ControlMetrics.standard)
+                                                        .clip(ControlMetrics.shape)
                                                         .background(controlSurface)
                                                         .clickable { translationLanguageDropdownExpanded = true }
                                                         .padding(horizontal = 12.dp)
@@ -1379,7 +1366,7 @@ fun ApiKeyDialog(
                                                 DropdownMenu(
                                                     expanded = translationLanguageDropdownExpanded,
                                                     onDismissRequest = { translationLanguageDropdownExpanded = false },
-                                                    shape = RoundedCornerShape(12.dp),
+                                                    shape = ControlMetrics.shape,
                                                     containerColor = cardSurface,
                                                     border = BorderStroke(1.dp, dividerColor)
                                                 ) {
@@ -1453,7 +1440,7 @@ fun ApiKeyDialog(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .defaultMinSize(minHeight = 48.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clip(ControlMetrics.shape)
                                                         .background(controlSurface)
                                                         .clickable { voiceLanguageDropdownExpanded = true }
                                                         .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -1481,7 +1468,7 @@ fun ApiKeyDialog(
                                                 DropdownMenu(
                                                     expanded = voiceLanguageDropdownExpanded,
                                                     onDismissRequest = { voiceLanguageDropdownExpanded = false },
-                                                    shape = RoundedCornerShape(12.dp),
+                                                    shape = ControlMetrics.shape,
                                                     containerColor = cardSurface,
                                                     border = BorderStroke(1.dp, dividerColor)
                                                 ) {
@@ -1541,14 +1528,14 @@ fun ApiKeyDialog(
                                     onClick = onDismiss,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .height(ControlMetrics.primary)
                                         .testTag("close_api_key_dialog"),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = controlSurface,
                                         contentColor = primaryText
                                     ),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ControlMetrics.shape,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                 ) {
                                     Icon(
@@ -1571,13 +1558,13 @@ fun ApiKeyDialog(
                                     onClick = onSaveAll,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .height(ControlMetrics.primary)
                                         .testTag("save_api_key_button"),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = accentColor,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ControlMetrics.shape,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                 ) {
                                     Icon(
@@ -1655,7 +1642,7 @@ private fun CompactModelBadge(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(ControlMetrics.smallShape)
             .background(bgColor)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
@@ -1713,7 +1700,7 @@ private fun CatalogStatusStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ControlMetrics.shape)
             .background(bgColor)
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .semantics(mergeDescendants = true) {}
