@@ -208,10 +208,7 @@ class NotebookRepository(private val context: Context) {
             val notebooksDir = getNotebooksDirectory()
             val targetFileName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = DEFAULT_NOTEBOOK_ID)
             val targetFile = File(notebooksDir, targetFileName)
-            val tempFile = File(notebooksDir, ".tmp_${System.nanoTime()}.json")
-            tempFile.writeText(jsonObj.toString(2), Charsets.UTF_8)
-            tempFile.copyTo(targetFile, overwrite = true)
-            tempFile.delete()
+            writeAtomic(targetFile, jsonObj.toString(2))
         } catch (e: Exception) {
             Log.w(TAG, "Failed syncing notebook $notebookId to Notebooks/ subfolder: ${e.message}")
         }
@@ -1334,10 +1331,22 @@ class NotebookRepository(private val context: Context) {
     }
 
     @Synchronized
-    internal fun currentNotebookHistory(id: String): List<WordHistoryEntity> {
-        val local = loadNotebookHistoryLocalOnly(id)
-        val seen = local.mapTo(HashSet()) { normalizeHistoryKey(it.word, it.type) }
-        return local + loadNotebookHistory(id).filter { seen.add(normalizeHistoryKey(it.word, it.type)) }
+    internal fun currentNotebookHistory(id: String): List<WordHistoryEntity> = loadNotebookHistory(id)
+
+    internal fun mergeImportedHistory(entries: List<WordHistoryEntity>): List<WordHistoryEntity> =
+        mergeItemsCumulatively(emptyList(), entries.sortedBy { it.timestamp })
+            .sortedByDescending { it.timestamp }
+
+    private fun writeAtomic(file: File, content: String) {
+        val atomicFile = android.util.AtomicFile(file)
+        val stream = atomicFile.startWrite()
+        try {
+            stream.write(content.toByteArray(Charsets.UTF_8))
+            atomicFile.finishWrite(stream)
+        } catch (e: Exception) {
+            atomicFile.failWrite(stream)
+            throw e
+        }
     }
 
     /**
@@ -1416,10 +1425,7 @@ class NotebookRepository(private val context: Context) {
             val sysDir = getSystemBackupsDirectory()
             val fileName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = DEFAULT_NOTEBOOK_ID)
             val targetFile = File(sysDir, fileName)
-            val tempFile = File(sysDir, ".tmp_sysbackup_${System.nanoTime()}.json")
-            tempFile.writeText(jsonObj.toString(2), Charsets.UTF_8)
-            tempFile.copyTo(targetFile, overwrite = true)
-            tempFile.delete()
+            writeAtomic(targetFile, jsonObj.toString(2))
             true
         } catch (e: Exception) {
             Log.w(TAG, "Failed saving system backup history for $notebookId: ${e.message}")
@@ -1480,9 +1486,9 @@ class NotebookRepository(private val context: Context) {
     fun loadNotebookHistoryLocalOnly(notebookId: String): List<WordHistoryEntity> {
         val folder = File(getRootDirectory(), notebookId)
         val file = File(folder, HISTORY_FILE_NAME)
-        if (file.exists() && file.length() > 0L) {
+        if (file.exists() || File(file.path + ".bak").exists()) {
             return try {
-                val content = file.readText().trim()
+                val content = android.util.AtomicFile(file).readFully().toString(Charsets.UTF_8).trim()
                 parseJsonHistory(content)
             } catch (e: Exception) {
                 Log.e(TAG, "Error loading notebook history for $notebookId", e)
@@ -1516,7 +1522,7 @@ class NotebookRepository(private val context: Context) {
         val file = File(folder, HISTORY_FILE_NAME)
         return try {
             val jsonArray = serializeHistoryToJson(items)
-            file.writeText(jsonArray.toString(2))
+            writeAtomic(file, jsonArray.toString(2))
             val stamp = file.lastModified() xor (file.length() shl 16)
             wordCountCache[file.absolutePath] = stamp to items.size
             syncNotebookFileToNotebooksSubfolder(notebookId)
@@ -1529,14 +1535,11 @@ class NotebookRepository(private val context: Context) {
 
     @Synchronized
     fun loadNotebookHistory(notebookId: String): List<WordHistoryEntity> {
-        // 1. If designated primary location is registered and reachable, read from it as source of truth
-        val primaryWords = backupManager?.loadHistoryFromPrimary(notebookId)
-        if (primaryWords != null) {
-            return primaryWords
+        val history = File(File(getRootDirectory(), notebookId), HISTORY_FILE_NAME)
+        if (history.exists() || File(history.path + ".bak").exists()) {
+            return loadNotebookHistoryLocalOnly(notebookId)
         }
-
-        // 2. Fall back to local internal primary storage
-        return loadNotebookHistoryLocalOnly(notebookId)
+        return backupManager?.loadHistoryFromPrimary(notebookId) ?: loadNotebookHistoryLocalOnly(notebookId)
     }
 
     /**
@@ -1549,9 +1552,11 @@ class NotebookRepository(private val context: Context) {
     fun saveActiveHistory(items: List<WordHistoryEntity>, triggerBackup: Boolean = true): Boolean {
         val activeId = getActiveNotebookId()
         val savedLocal = saveNotebookHistoryLocalOnly(activeId, items)
+        if (!savedLocal) return false
         if (triggerBackup) {
             if (items.isNotEmpty()) {
                 syncInternalBackupCumulatively(activeId, items)
+                backupManager?.syncPrimaryOnly(activeId, items)
                 backupManager?.scheduleBackup(activeId)
             } else {
                 backupManager?.syncClearAllPrimary(activeId)
@@ -1586,8 +1591,14 @@ class NotebookRepository(private val context: Context) {
      */
     @Synchronized
     fun appendOrUpdateItemInActiveHistory(item: WordHistoryEntity): Boolean {
-        val activeId = getActiveNotebookId()
-        val items = loadActiveHistory().toMutableList()
+        return appendOrUpdateItemInNotebook(getActiveNotebookId(), item)
+    }
+
+    @Synchronized
+    fun appendOrUpdateItemInNotebook(notebookId: String, item: WordHistoryEntity): Boolean {
+        if (listAllNotebooks().none { it.id == notebookId }) return false
+        val activeId = notebookId
+        val items = loadNotebookHistory(notebookId).toMutableList()
         val targetKey = normalizeHistoryKey(item.word, item.type)
         val existingIndex = items.indexOfFirst {
             normalizeHistoryKey(it.word, it.type) == targetKey
@@ -1619,12 +1630,16 @@ class NotebookRepository(private val context: Context) {
             }
         } else {
             // Truly new entry: add to Primary Storage
-            effectiveItem = item
-            items.add(0, effectiveItem)
+            val updated = mergeItemsCumulatively(items, listOf(item))
+            effectiveItem = updated.first()
+            items.clear()
+            items.addAll(updated)
             saved = saveNotebookHistoryLocalOnly(activeId, items)
         }
 
-        // Merge cumulatively into Internal System Backup without overwriting older entries or duplicating
+        if (!saved) return false
+
+        // Keep the system backup in sync with the committed notebook.
         try {
             syncInternalBackupCumulatively(activeId, items)
         } catch (e: Exception) {
@@ -1937,6 +1952,7 @@ class NotebookRepository(private val context: Context) {
      * Exports all or selected notebooks into a single combined JSON string.
      * Includes metadata, full settings per notebook, and history.
      */
+    @Synchronized
     fun exportNotebooksCombinedJsonString(notebookIds: List<String> = emptyList()): String {
         val all = listAllNotebooks()
         val targets = if (notebookIds.isEmpty()) all else all.filter { it.id in notebookIds }
@@ -2010,17 +2026,9 @@ class NotebookRepository(private val context: Context) {
 
                 val fileName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = "Notizbuch")
 
-                // Delete existing file in folder to overwrite cleanly
-                val existing = targetSubDir.findFile(fileName)
-                existing?.delete()
-
-                val newDoc = targetSubDir.createFile("application/json", fileName)
-                if (newDoc != null) {
-                    context.contentResolver.openOutputStream(newDoc.uri)?.use { os ->
-                        os.write(jsonString.toByteArray(Charsets.UTF_8))
-                    }
-                    count++
-                }
+                val target = targetSubDir.findFile(fileName)
+                    ?: targetSubDir.createFile("application/json", fileName)
+                if (target != null && ExportSharingManager.saveJsonToUri(context, target.uri, jsonString)) count++
             } catch (e: Exception) {
                 Log.e(TAG, "Error writing notebook ${nb.name} to tree URI", e)
             }
@@ -2228,24 +2236,11 @@ class NotebookRepository(private val context: Context) {
     /**
      * Merges imported words into the currently active notebook without losing existing items.
      */
+    @Synchronized
     fun importSingleNotebookMergeActive(newWords: List<WordHistoryEntity>): List<WordHistoryEntity> {
-        val currentItems = loadActiveHistory()
-        val currentKeyMap = currentItems.associateBy { "${it.word.trim().lowercase()}_${it.type.trim().lowercase()}" }.toMutableMap()
-
-        // Merge: update existing or append new
-        for (item in newWords) {
-            val key = "${item.word.trim().lowercase()}_${item.type.trim().lowercase()}"
-            val existing = currentKeyMap[key]
-            val manual = if (item.manualTranslation.isNotBlank()) {
-                item.manualTranslation
-            } else {
-                existing?.manualTranslation.orEmpty()
-            }
-            currentKeyMap[key] = item.copy(manualTranslation = manual)
-        }
-
-        val merged = currentKeyMap.values.sortedByDescending { it.timestamp }
-        saveActiveHistory(merged)
+        val current = loadActiveHistory()
+        val merged = mergeItemsCumulatively(current, newWords.sortedBy { it.timestamp })
+        check(saveActiveHistory(merged)) { "Could not save imported history" }
         return merged
     }
 
@@ -2272,7 +2267,7 @@ class NotebookRepository(private val context: Context) {
         allWords: List<WordHistoryEntity>,
         firstSettings: NotebookSettings? = null
     ): Notebook {
-        return importSingleNotebookAsNew(name, allWords, firstSettings)
+        return importSingleNotebookAsNew(name, mergeImportedHistory(allWords), firstSettings)
     }
 
     private fun sanitizeFileName(name: String): String {

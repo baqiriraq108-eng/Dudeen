@@ -590,7 +590,7 @@ class WordRepository @JvmOverloads constructor(
             if (existingEntity != null) {
                 historyMutex.withLock {
                     if (startingNotebookId == null || notebookRepository?.getActiveNotebookId() == startingNotebookId) {
-                        notebookRepository?.appendOrUpdateItemInActiveHistory(existingEntity)
+                        saveNotebookResult(startingNotebookId, existingEntity)
                         runCatching { recordSearchQuery(existingEntity.word, type) }
                     }
                 }
@@ -619,7 +619,7 @@ class WordRepository @JvmOverloads constructor(
                     memoryGrammarCache[buildCacheKey("${startingNotebookId.orEmpty()}_${localExisting.word}", type, translationLang)] = parsedLocal
                     historyMutex.withLock {
                         if (startingNotebookId == null || notebookRepository?.getActiveNotebookId() == startingNotebookId) {
-                            notebookRepository?.appendOrUpdateItemInActiveHistory(localExisting)
+                            saveNotebookResult(startingNotebookId, localExisting)
                             runCatching { recordSearchQuery(localExisting.word, type) }
                         }
                     }
@@ -872,7 +872,7 @@ class WordRepository @JvmOverloads constructor(
                 if (existingInPrimary != null) {
                     // Rule 1: The resolved base word/sentence ALREADY exists in the active Primary record.
                     // Do NOT duplicate it in Primary or Backup Storage, and do NOT change its position or timestamp!
-                    notebookRepository?.appendOrUpdateItemInActiveHistory(existingInPrimary)
+                    saveNotebookResult(startingNotebookId, existingInPrimary)
                     runCatching { recordSearchQuery(existingInPrimary.word, type) }
                 } else {
                     // Truly new entry: preserve any manualTranslation from backup history if previously saved
@@ -890,12 +890,14 @@ class WordRepository @JvmOverloads constructor(
                         entity
                     }
 
-                    val insertedId = runCatching { historyDao.insert(entityToSave) }.getOrDefault(0L)
+                    val insertedId = historyDao.insert(entityToSave)
                     val savedEntity = entityToSave.copy(id = insertedId)
+                    saveNotebookResult(startingNotebookId, savedEntity)
                     externalHistoryStorage?.appendIfAbsent(savedEntity)
-                    notebookRepository?.appendOrUpdateItemInActiveHistory(savedEntity)
                     runCatching { recordSearchQuery(cleanResultWord, type) }
                 }
+            } else {
+                saveNotebookResult(startingNotebookId, entity)
             }
         }
 
@@ -907,6 +909,13 @@ class WordRepository @JvmOverloads constructor(
             isAutoPersisted = autoPersisted,
             healedInPlace = healedInPlace
         )
+    }
+
+    private fun saveNotebookResult(notebookId: String?, item: WordHistoryEntity) {
+        val notebooks = notebookRepository ?: return
+        if (!notebooks.appendOrUpdateItemInNotebook(notebookId ?: notebooks.getActiveNotebookId(), item)) {
+            throw java.io.IOException("Could not save the search result to the notebook")
+        }
     }
 
     /**
@@ -1165,7 +1174,7 @@ class WordRepository @JvmOverloads constructor(
             val currentNotebookItems = notebookRepository?.loadActiveHistory()
                 ?: runCatching { historyDao.getAllHistoryList() }.getOrElse { emptyList() }
             val list = if (replace) {
-                importedItems
+                notebookRepository?.mergeImportedHistory(importedItems) ?: importedItems
             } else {
                 // Merge cumulatively into active notebook preserving existing positions/timestamps
                 notebookRepository?.mergeItemsCumulatively(currentNotebookItems, importedItems) ?: run {
@@ -1181,7 +1190,9 @@ class WordRepository @JvmOverloads constructor(
             }
 
             // Save strictly to the active notebook and cumulatively sync backups
-            notebookRepository?.saveActiveHistory(list, triggerBackup = true)
+            if (notebookRepository?.saveActiveHistory(list, triggerBackup = true) == false) {
+                return@withContext 0
+            }
 
             // Reload Room with active notebook items only
             runCatching { historyDao.replaceAllHistory(list) }

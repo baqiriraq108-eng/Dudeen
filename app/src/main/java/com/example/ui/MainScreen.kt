@@ -1401,7 +1401,7 @@ fun MainScreen(
             initialValue = MainViewModel.UnifiedExportData(emptyList(), emptyList(), emptyList()),
             keys = arrayOf(historyList, uiState.currentGrammarResult, uiState.currentResult, uiState.currentManualTranslation)
         ) {
-            value = withContext(Dispatchers.Default) {
+            value = withContext(Dispatchers.IO) {
                 viewModel.getUnifiedHistoryForExport()
             }
         }

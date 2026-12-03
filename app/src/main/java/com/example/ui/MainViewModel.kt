@@ -631,8 +631,12 @@ class MainViewModel @JvmOverloads constructor(
                     is GrammarResult.Noun -> GrammarType.NOMEN.displayName
                 }
                 val initialManual = findExistingManualTranslation(trimmed, lookupTypeName)
+                val (notebooks, activeNotebook) = withContext(Dispatchers.IO) {
+                    notebookRepository.listAllNotebooks() to notebookRepository.getActiveNotebook()
+                }
 
-                _uiState.update { current ->
+                _uiState.update { state ->
+                    val current = state.copy(allNotebooks = notebooks, activeNotebook = activeNotebook)
                     when (grammarResult) {
                         is GrammarResult.NomenList -> current.copy(
                             isSearching = false,
@@ -1621,7 +1625,7 @@ class MainViewModel @JvmOverloads constructor(
      * Retrieves deduplicated lists of Nouns, Verbs, and Adjectives for unified export (PDF / Excel).
      */
     fun getUnifiedHistoryForExport(): UnifiedExportData {
-        val history = historyList.value.sortedBy { it.timestamp }
+        val history = notebookRepository.loadActiveHistory().sortedBy { it.timestamp }
         val nouns = mutableListOf<WordDeclensionResult>()
         val verbs = mutableListOf<VerbConjugationResult>()
         val adjectives = mutableListOf<com.example.data.model.AdjektivResult>()
@@ -2309,7 +2313,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun prepareBackupNotebookExport(entry: BackupNotebookEntry) {
         viewModelScope.launch(Dispatchers.IO) {
-            val rawJson = notebookBackupManager.readBackupNotebookRawJson(entry) ?: return@launch
+            val rawJson = notebookBackupManager.exportLatestBackupNotebook(entry) ?: return@launch
             val exportName = ExportSharingManager.buildNotebookFileName(entry.displayName)
             withContext(Dispatchers.Main) {
                 _uiState.update {
@@ -2318,7 +2322,7 @@ class MainViewModel @JvmOverloads constructor(
                             fileName = exportName,
                             jsonContent = rawJson,
                             title = "Notizbuch exportieren: ${entry.displayName}"
-                        ).also { target -> target.readLatest = { notebookBackupManager.readBackupNotebookRawJson(entry) } }
+                        ).also { target -> target.readLatest = { notebookBackupManager.exportLatestBackupNotebook(entry) } }
                     )
                 }
             }
@@ -2438,7 +2442,12 @@ class MainViewModel @JvmOverloads constructor(
     fun executeImportSingleMerge() {
         val choice = _uiState.value.importSingleChoice ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val merged = notebookRepository.importSingleNotebookMergeActive(choice.words)
+            val merged = try {
+                notebookRepository.importSingleNotebookMergeActive(choice.words)
+            } catch (e: IllegalStateException) {
+                _uiState.update { it.copy(errorMessage = e.message) }
+                return@launch
+            }
             repository.reloadRoomWithItems(merged)
             val updatedAll = notebookRepository.listAllNotebooks()
             val active = notebookRepository.getActiveNotebook()

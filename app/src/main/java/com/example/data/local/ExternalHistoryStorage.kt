@@ -567,8 +567,14 @@ class ExternalHistoryStorage(private val context: Context) {
                 val rootObj = JSONObject(trimmed)
                 rootObj.optJSONArray("words")
                     ?: rootObj.optJSONArray("history")
-                    ?: rootObj.optJSONArray("notebooks")?.optJSONObject(0)?.let {
-                        it.optJSONArray("words") ?: it.optJSONArray("history")
+                    ?: rootObj.optJSONArray("notebooks")?.let { notebooks ->
+                        JSONArray().apply {
+                            for (index in 0 until notebooks.length()) {
+                                val notebook = notebooks.optJSONObject(index) ?: continue
+                                val entries = notebook.optJSONArray("words") ?: notebook.optJSONArray("history") ?: continue
+                                for (entry in 0 until entries.length()) put(entries.opt(entry))
+                            }
+                        }
                     }
                     ?: return result
             } else {

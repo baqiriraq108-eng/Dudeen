@@ -940,7 +940,7 @@ object AppStrings {
         testingKeyStatus = "Wird getestet...",
         testKeySuccess = "Schlüssel gültig!",
         testKeyFailure = "Test fehlgeschlagen",
-        remainingUsageLabel = "Lokale Schätzung (heute)",
+        remainingUsageLabel = "Restanfragen (Schätzung)",
         remainingDailyRequests = { remaining, total -> "$remaining / $total" },
 
         myNotebooksTitle = "Meine Notizbücher",
@@ -1205,7 +1205,7 @@ object AppStrings {
         testingKeyStatus = "Testing key...",
         testKeySuccess = "Key valid!",
         testKeyFailure = "Test failed",
-        remainingUsageLabel = "Local estimate (today)",
+        remainingUsageLabel = "Estimated requests left",
         remainingDailyRequests = { remaining, total -> "$remaining / $total" },
 
         myNotebooksTitle = "My Notebooks",
@@ -1470,7 +1470,7 @@ object AppStrings {
         testingKeyStatus = "جارٍ الاختبار...",
         testKeySuccess = "المفتاح صالح!",
         testKeyFailure = "فشل الاختبار",
-        remainingUsageLabel = "تقدير محلي لليوم",
+        remainingUsageLabel = "الطلبات المتبقية تقديريًا",
         remainingDailyRequests = { remaining, total -> "$remaining / $total" },
 
         myNotebooksTitle = "دفاتر الملاحظات الخاصة بي",
