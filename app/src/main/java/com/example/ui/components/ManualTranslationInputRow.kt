@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -84,13 +85,13 @@ fun ManualTranslationInputRow(
                     val isBeingEdited = editingIndex == index
                     val isAr = isArabicText(item)
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = ControlMetrics.panel,
                         color = if (isBeingEdited) GeoPrimary.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         border = BorderStroke(
                             1.dp,
                             if (isBeingEdited) GeoPrimary else GeoBorder.copy(alpha = 0.6f)
                         ),
-                        modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                        modifier = Modifier.clip(ControlMetrics.panel)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -164,7 +165,7 @@ fun ManualTranslationInputRow(
                 maxLines = 4,
                 modifier = Modifier
                     .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
+                    .defaultMinSize(minHeight = ControlMetrics.primary)
                     .testTag("manual_translation_input"),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 13.5.sp,
@@ -172,7 +173,7 @@ fun ManualTranslationInputRow(
                     lineHeight = 22.sp,
                     textDirection = TextDirection.Content
                 ),
-                shape = RoundedCornerShape(8.dp),
+                shape = ControlMetrics.shape,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = GeoPrimary,
                     unfocusedBorderColor = GeoBorder,
@@ -209,9 +210,9 @@ fun ManualTranslationInputRow(
                     }
                 },
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = ControlMetrics.standard)
                     .testTag("save_manual_translation_button"),
-                shape = RoundedCornerShape(10.dp),
+                shape = ControlMetrics.shape,
                 border = BorderStroke(1.dp, GeoBorder),
                 colors = ButtonDefaults.outlinedButtonColors(
                     containerColor = MaterialTheme.colorScheme.surface,

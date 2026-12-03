@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -125,15 +126,15 @@ fun NotebookSwitcher(
                     onOpenDropdown()
                     expanded = true
                 },
-                shape = RoundedCornerShape(12.dp),
+                shape = ControlMetrics.shape,
                 color = palette.cardSurfaceSubtle,
                 border = BorderStroke(1.dp, palette.cardBorder),
                 modifier = Modifier
-                    .widthIn(max = 195.dp)
+                    .widthIn(max = 136.dp)
                     .testTag("notebook_switcher_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -141,7 +142,7 @@ fun NotebookSwitcher(
                         imageVector = Icons.Default.MenuBook,
                         contentDescription = strings.notebookLabelPrefix,
                         tint = palette.primary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(14.dp)
                     )
 
                     Text(
@@ -239,7 +240,7 @@ fun NotebookSwitcher(
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
-                shape = RoundedCornerShape(12.dp),
+                shape = ControlMetrics.shape,
                 containerColor = palette.dialogSurface,
                 border = BorderStroke(1.dp, palette.cardBorder),
                 modifier = Modifier
@@ -495,7 +496,7 @@ fun NotebookSwitcher(
                     DropdownMenuItem(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(36.dp),
+                            .height(ControlMetrics.compact),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         text = {
                             Row(
@@ -528,7 +529,7 @@ fun NotebookSwitcher(
                     DropdownMenuItem(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(36.dp),
+                            .height(ControlMetrics.compact),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         text = {
                             Row(
@@ -621,6 +622,7 @@ fun CreateNotebookDialog(
                     )
 
                     OutlinedTextField(
+                        shape = ControlMetrics.shape,
                         value = notebookName,
                         onValueChange = { notebookName = it },
                         label = {
@@ -720,7 +722,7 @@ fun CreateNotebookDialog(
                                 }
                                 Surface(
                                     onClick = { selectedThemeMode = modeKey },
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = ControlMetrics.shape,
                                     color = if (isSelected) palette.primaryContainer else palette.cardSurface,
                                     border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) palette.primary else palette.cardBorder),
                                     modifier = Modifier.weight(1f)
@@ -759,7 +761,7 @@ fun CreateNotebookDialog(
                 )
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
         )
     }
 }
@@ -849,7 +851,7 @@ fun JsonExportActionDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .testTag("json_export_action_dialog"),
-            shape = RoundedCornerShape(16.dp),
+            shape = ControlMetrics.panel,
             containerColor = palette.dialogSurface,
             title = {
                 Column(
@@ -860,7 +862,7 @@ fun JsonExportActionDialog(
                     Box(
                         modifier = Modifier
                             .size(52.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(ControlMetrics.panel)
                             .background(palette.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
@@ -889,7 +891,7 @@ fun JsonExportActionDialog(
                 ) {
                     // File summary card
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = ControlMetrics.panel,
                         color = palette.cardSurface,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         modifier = Modifier.fillMaxWidth()
@@ -904,7 +906,7 @@ fun JsonExportActionDialog(
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(ControlMetrics.shape)
                                     .background(palette.secondaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -959,8 +961,8 @@ fun JsonExportActionDialog(
                             onClick = onShare,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp),
-                            shape = RoundedCornerShape(10.dp),
+                                .height(ControlMetrics.primary),
+                            shape = ControlMetrics.shape,
                             border = BorderStroke(1.dp, palette.cardBorder),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = palette.onSurface
@@ -987,8 +989,8 @@ fun JsonExportActionDialog(
                             onClick = onSaveToFile,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp),
-                            shape = RoundedCornerShape(10.dp),
+                                .height(ControlMetrics.primary),
+                            shape = ControlMetrics.shape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.primary,
                                 contentColor = palette.onPrimary
@@ -1016,8 +1018,8 @@ fun JsonExportActionDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.standard),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
@@ -1092,11 +1094,11 @@ fun SelectNotebooksExportDialog(
                             onClick = {
                                 selectedIds = if (areAllSelected) emptySet() else notebooks.map { it.id }.toSet()
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             border = BorderStroke(1.dp, palette.cardBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(34.dp)
+                            modifier = Modifier.height(ControlMetrics.compact)
                         ) {
                             AutoSizingText(
                                 text = strings.selectAll,
@@ -1110,7 +1112,7 @@ fun SelectNotebooksExportDialog(
 
                     // List of notebooks with checkboxes inside bordered container
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = ControlMetrics.shape,
                         color = palette.sectionSurface,
                         border = BorderStroke(1.dp, palette.sectionBorder),
                         modifier = Modifier
@@ -1128,12 +1130,12 @@ fun SelectNotebooksExportDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(ControlMetrics.shape)
                                         .background(if (isChecked) palette.primaryContainer.copy(alpha = 0.35f) else Color.Transparent)
                                         .border(
                                             width = if (isChecked) 1.5.dp else 1.dp,
                                             color = if (isChecked) palette.primary else Color.Transparent,
-                                            shape = RoundedCornerShape(8.dp)
+                                            shape = ControlMetrics.shape
                                         )
                                         .clickable {
                                             selectedIds = if (isChecked) {
@@ -1189,7 +1191,7 @@ fun SelectNotebooksExportDialog(
 
                     Surface(
                         onClick = { exportMode = "combined" },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         color = if (exportMode == "combined") palette.primaryContainer.copy(alpha = 0.3f) else palette.cardSurface,
                         border = BorderStroke(
                             if (exportMode == "combined") 1.5.dp else 1.dp,
@@ -1226,7 +1228,7 @@ fun SelectNotebooksExportDialog(
 
                     Surface(
                         onClick = { exportMode = "separate" },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         color = if (exportMode == "separate") palette.primaryContainer.copy(alpha = 0.3f) else palette.cardSurface,
                         border = BorderStroke(
                             if (exportMode == "separate") 1.5.dp else 1.dp,
@@ -1280,7 +1282,7 @@ fun SelectNotebooksExportDialog(
                 )
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
         )
     }
 }
@@ -1357,7 +1359,7 @@ fun ImportSingleChoiceDialog(
                         ),
                         singleLine = true,
                         maxLines = 1,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp),
@@ -1383,8 +1385,8 @@ fun ImportSingleChoiceDialog(
                         onClick = { onCreateAsNew(notebookName.trim().ifBlank { detectedName }) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.primary),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = palette.onSurface
@@ -1404,8 +1406,8 @@ fun ImportSingleChoiceDialog(
                         onClick = onMergeIntoActive,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.primary),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = palette.onSurface
@@ -1425,8 +1427,8 @@ fun ImportSingleChoiceDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.standard),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
                         contentPadding = PaddingValues(horizontal = 12.dp)
@@ -1442,7 +1444,7 @@ fun ImportSingleChoiceDialog(
                 }
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
         )
     }
 }
@@ -1518,7 +1520,7 @@ fun ImportMultiChoiceDialog(
                         ),
                         singleLine = true,
                         maxLines = 1,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp),
@@ -1544,8 +1546,8 @@ fun ImportMultiChoiceDialog(
                         onClick = onImportAllSeparate,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.primary),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = palette.onSurface
@@ -1565,8 +1567,8 @@ fun ImportMultiChoiceDialog(
                         onClick = { onImportAsSingle(singleNotebookName.trim().ifBlank { fallbackName }) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.primary),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = palette.onSurface
@@ -1586,8 +1588,8 @@ fun ImportMultiChoiceDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.standard),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
                         contentPadding = PaddingValues(horizontal = 12.dp)
@@ -1603,7 +1605,7 @@ fun ImportMultiChoiceDialog(
                 }
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
         )
     }
 }
@@ -1657,7 +1659,7 @@ fun PostImportApiKeyDialog(
                     )
 
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         color = palette.cardSurface,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         modifier = Modifier.fillMaxWidth()
@@ -1683,6 +1685,7 @@ fun PostImportApiKeyDialog(
                     }
 
                     OutlinedTextField(
+                        shape = ControlMetrics.shape,
                         value = keyInput,
                         onValueChange = { keyInput = it },
                         label = { Text(strings.apiKeyPlaceholder) },
@@ -1719,7 +1722,7 @@ fun PostImportApiKeyDialog(
                 )
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
         )
     }
 }

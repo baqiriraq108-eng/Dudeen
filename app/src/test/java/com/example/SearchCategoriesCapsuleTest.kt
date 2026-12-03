@@ -8,6 +8,8 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.GrammarType
@@ -32,6 +34,35 @@ class SearchCategoriesCapsuleTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun germanSortHeaderOmitsTheAllCategoryBadge() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.components.HistorySortBottomSheet(
+                    currentSortOption = com.example.util.HistorySortOption(),
+                    selectedCategoryIndex = 0,
+                    onSortOptionChanged = {},
+                    onDismissRequest = {},
+                    appLanguage = "de"
+                )
+            }
+        }
+        composeTestRule.onNodeWithText(AppStrings.get("de").sortSheetTitle).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Alle").assertDoesNotExist()
+    }
+
+    @Test
+    fun draggingAcrossRailSelectsFinalTab() {
+        var selected = GrammarType.NOMEN
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                SearchCategoryCapsuleBar(selected, AppStrings.get("en"), { selected = it })
+            }
+        }
+        composeTestRule.onNodeWithTag("grammar_type_toggle_bar").performTouchInput { swipeRight() }
+        composeTestRule.runOnIdle { assertEquals(GrammarType.ADJEKTIV, selected) }
+    }
 
     @Test
     fun testHistoryFilterCategoriesRenderInSingleCapsuleTape() {

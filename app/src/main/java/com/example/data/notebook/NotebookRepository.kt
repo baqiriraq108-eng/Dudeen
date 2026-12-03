@@ -1296,44 +1296,48 @@ class NotebookRepository(private val context: Context) {
     /**
      * Cumulatively merges `incomingItems` into `existingItems` without losing or reordering
      * any existing entries, and without creating duplicate entries.
-     * Existing entries keep their original position and original timestamp; only `manualTranslation`
-     * is updated in-place if newly provided on an incoming item.
+     * Existing entries keep their original position and timestamp as their content is updated.
      */
     fun mergeItemsCumulatively(
         existingItems: List<WordHistoryEntity>,
         incomingItems: List<WordHistoryEntity>
     ): List<WordHistoryEntity> {
-        if (incomingItems.isEmpty()) return existingItems
-        val result = existingItems.toMutableList()
-        val seenKeys = result.mapTo(HashSet()) { normalizeHistoryKey(it.word, it.type) }
-        val newToPrepend = mutableListOf<WordHistoryEntity>()
-
-        for (candidate in incomingItems) {
-            val cleanWord = candidate.word.trim()
-            if (cleanWord.isBlank() || cleanWord.equals("null", ignoreCase = true)) continue
-            val key = normalizeHistoryKey(cleanWord, candidate.type)
-            if (seenKeys.add(key)) {
-                newToPrepend.add(candidate)
-            } else {
-                val existingIdx = result.indexOfFirst { normalizeHistoryKey(it.word, it.type) == key }
-                if (existingIdx >= 0) {
-                    val current = result[existingIdx]
-                    val updatedManual = if (candidate.manualTranslation.isNotBlank()) {
-                        candidate.manualTranslation
-                    } else {
-                        current.manualTranslation
-                    }
-                    if (updatedManual != current.manualTranslation) {
-                        result[existingIdx] = current.copy(manualTranslation = updatedManual)
-                    }
+        val retained = existingItems.associateByTo(LinkedHashMap()) { normalizeHistoryKey(it.word, it.type) }
+        val added = LinkedHashMap<String, WordHistoryEntity>()
+        val usedIds = retained.values.mapTo(HashSet()) { it.id }
+        var nextId = usedIds.maxOrNull() ?: 0L
+        for (item in incomingItems) {
+            if (item.word.isBlank() || item.word.trim().equals("null", ignoreCase = true)) continue
+            val key = normalizeHistoryKey(item.word, item.type)
+            val previous = retained[key] ?: added[key]
+            if (previous == null) {
+                val id = if (item.id > 0 && usedIds.add(item.id)) item.id else {
+                    do { nextId++ } while (!usedIds.add(nextId))
+                    nextId
                 }
+                added[key] = item.copy(id = id)
+            } else {
+                val updated = item.copy(
+                    id = previous.id,
+                    timestamp = previous.timestamp,
+                    data = item.data.ifBlank { previous.data },
+                    rawJsonResult = item.rawJsonResult.ifBlank { previous.rawJsonResult },
+                    meaningEnglish = item.meaningEnglish.ifBlank { previous.meaningEnglish },
+                    manualTranslation = item.manualTranslation.ifBlank { previous.manualTranslation },
+                    gender = item.gender.ifBlank { previous.gender },
+                    genderArticle = item.genderArticle.ifBlank { previous.genderArticle }
+                )
+                if (key in retained) retained[key] = updated else added[key] = updated
             }
         }
+        return added.values + retained.values
+    }
 
-        if (newToPrepend.isNotEmpty()) {
-            result.addAll(0, newToPrepend)
-        }
-        return result
+    @Synchronized
+    internal fun currentNotebookHistory(id: String): List<WordHistoryEntity> {
+        val local = loadNotebookHistoryLocalOnly(id)
+        val seen = local.mapTo(HashSet()) { normalizeHistoryKey(it.word, it.type) }
+        return local + loadNotebookHistory(id).filter { seen.add(normalizeHistoryKey(it.word, it.type)) }
     }
 
     /**
@@ -1926,7 +1930,7 @@ class NotebookRepository(private val context: Context) {
      * Contains notebook name, full settings (excluding keys and folder URI), and word history.
      */
     fun exportNotebookToJsonString(notebookId: String): String {
-        return buildNotebookJsonString(notebookId, loadNotebookHistory(notebookId))
+        return buildNotebookJsonString(notebookId, currentNotebookHistory(notebookId))
     }
 
     /**
@@ -1944,7 +1948,7 @@ class NotebookRepository(private val context: Context) {
         val notebooksArray = JSONArray()
         for (nb in targets) {
             val cleanName = ExportSharingManager.stripNotebookPrefix(nb.name).ifBlank { nb.name }
-            val items = loadNotebookHistory(nb.id)
+            val items = currentNotebookHistory(nb.id)
             val settings = loadNotebookSettings(nb.id)
             val sectionObj = JSONObject().apply {
                 put("notebook_name", cleanName)
@@ -1992,7 +1996,7 @@ class NotebookRepository(private val context: Context) {
         for (nb in targets) {
             try {
                 val cleanName = ExportSharingManager.stripNotebookPrefix(nb.name).ifBlank { DEFAULT_NOTEBOOK_ID }
-                val items = loadNotebookHistory(nb.id)
+                val items = currentNotebookHistory(nb.id)
                 val settings = loadNotebookSettings(nb.id)
                 val jsonString = JSONObject().apply {
                     put("version", 2)
