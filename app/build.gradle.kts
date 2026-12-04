@@ -14,11 +14,11 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.germandeclension.xqtz.deklo3"
+    applicationId = "com.aistudio.germandeclension.xqtz.deklo3.notebooks"
     minSdk = 24
     targetSdk = 36
-    versionCode = 14
-    versionName = "2.3"
+    versionCode = 18
+    versionName = "2.3.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

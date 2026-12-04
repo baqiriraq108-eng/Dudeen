@@ -978,8 +978,8 @@ fun JsonExportActionDialog(
                             Spacer(modifier = Modifier.width(6.dp))
                             AutoSizingText(
                                 text = strings.share,
-                                maxFontSize = 12.5.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.onSurface
                             )
@@ -1006,8 +1006,8 @@ fun JsonExportActionDialog(
                             Spacer(modifier = Modifier.width(6.dp))
                             AutoSizingText(
                                 text = strings.confirm,
-                                maxFontSize = 12.5.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.onPrimary
                             )
@@ -1026,8 +1026,8 @@ fun JsonExportActionDialog(
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 12.5.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = palette.onSurface,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1435,8 +1435,8 @@ fun ImportSingleChoiceDialog(
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.onSurface
                         )
@@ -1596,8 +1596,8 @@ fun ImportMultiChoiceDialog(
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.onSurface
                         )

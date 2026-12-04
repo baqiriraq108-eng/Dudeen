@@ -35,7 +35,7 @@ class NotebookRenameAndBackupTest {
     }
 
     @Test
-    fun latestSearchSurvivesStaleMirrorAndCombinedHistoryImport() {
+    fun isolatedNotebookBackupClearPromotionAndExport() {
         val mirrorDirectory = File(application.cacheDir, "stale-mirror").apply { mkdirs() }
         val mirror = BackupFolder(Uri.fromFile(mirrorDirectory).toString(), "Mirror", isPrimary = true)
         val prefs = application.getSharedPreferences("notebook_backup_folders_prefs", android.content.Context.MODE_PRIVATE)
@@ -49,17 +49,21 @@ class NotebookRenameAndBackupTest {
         val active = notebookRepository.getActiveNotebook()
         val second = notebookRepository.createNotebook("Second")
         val secondOnly = WordHistoryEntity(id = 1, word = "Schule", type = "Nomen")
-        assertTrue(notebookRepository.saveNotebookHistoryLocalOnly(second.id, listOf(secondOnly)))
+        assertTrue(notebookRepository.appendOrUpdateItemInNotebook(second.id, secondOnly))
         notebookRepository.setActiveNotebookId(active.id)
         val latest = WordHistoryEntity(id = 1, word = "Buch", type = "Nomen", manualTranslation = "كتاب")
         assertTrue(notebookRepository.appendOrUpdateItemInActiveHistory(latest))
 
-        val staleJson = notebookRepository.buildNotebookJsonString(active.id, emptyList())
-        assertTrue(backupManager.writeNotebookJsonToFolder(mirror, active.name, staleJson))
         assertEquals(listOf("Buch"), notebookRepository.loadActiveHistory().map { it.word })
-        assertEquals(setOf("Buch", "Schule"), notebookRepository.loadNotebookHistory(second.id).map { it.word }.toSet())
-        assertTrue(notebookRepository.loadSystemBackupHistory(active.id).any { it.word == "Buch" })
-
+        assertEquals(listOf("Schule"), notebookRepository.loadNotebookHistory(second.id).map { it.word })
+        kotlinx.coroutines.runBlocking { backupManager.backupAllNotebooks() }
+        assertEquals(listOf("Schule"), notebookRepository.loadNotebookHistory(second.id).map { it.word })
+        notebookRepository.clearActiveHistory()
+        assertTrue(notebookRepository.loadActiveHistory().isEmpty())
+        assertEquals("Buch", notebookRepository.loadSystemBackupHistory(active.id).single().word)
+        notebookRepository.promoteSystemBackupToPrimary()
+        assertTrue(notebookRepository.appendOrUpdateItemInActiveHistory(latest))
+        assertEquals(1, notebookRepository.loadActiveHistory().size)
         val single = notebookRepository.parseImportedJson(notebookRepository.exportNotebookToJsonString(active.id))
             as com.example.data.notebook.ImportedJsonResult.SingleNotebook
         assertEquals("كتاب", single.words.single().manualTranslation)
@@ -68,6 +72,10 @@ class NotebookRenameAndBackupTest {
         file.writeText(notebookRepository.exportNotebooksCombinedJsonString(listOf(active.id, second.id)))
         val loaded = com.example.data.local.ExternalHistoryStorage(application).readHistoryFromUri(Uri.fromFile(file))
         assertEquals(setOf("Buch", "Schule"), loaded.map { it.word }.toSet())
+        assertTrue(notebookRepository.deleteItemInActiveHistory(latest.id, latest.word, latest.type))
+        assertTrue(notebookRepository.loadActiveHistory().isEmpty())
+        assertTrue(notebookRepository.loadSystemBackupHistory(active.id).isEmpty())
+        assertEquals(listOf("Schule"), notebookRepository.loadNotebookHistory(second.id).map { it.word })
     }
 
     @Test

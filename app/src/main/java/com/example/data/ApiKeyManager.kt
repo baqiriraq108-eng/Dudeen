@@ -306,21 +306,20 @@ class ApiKeyManager(
     fun getCachedGeminiModelsSnapshot(
         activeKey: String = getGeminiApiKey()
     ): CachedGeminiCatalogSnapshot {
-        val rawEnvelope = prefs.getString(KEY_CACHED_GEMINI_ENVELOPE_V3, null)
-        if (rawEnvelope.isNullOrBlank()) {
-            return CachedGeminiCatalogSnapshot(
-                models = emptyList(),
-                validModels = emptyList(),
-                fetchedAtMillis = 0L,
-                apiKeyFingerprint = "",
-                invalidatedModels = emptyMap(),
-                isCorrupt = false,
-                hasEnvelope = false,
-                isStale = true
-            )
-        }
-
         return try {
+            val rawEnvelope = prefs.getString(KEY_CACHED_GEMINI_ENVELOPE_V3, null)
+            if (rawEnvelope.isNullOrBlank()) {
+                return CachedGeminiCatalogSnapshot(
+                    models = emptyList(),
+                    validModels = emptyList(),
+                    fetchedAtMillis = 0L,
+                    apiKeyFingerprint = "",
+                    invalidatedModels = emptyMap(),
+                    isCorrupt = false,
+                    hasEnvelope = false,
+                    isStale = true
+                )
+            }
             val envelope = JSONObject(rawEnvelope)
             val schemaVersion = envelope.optInt("schemaVersion", -1)
             val modelsArray = envelope.optJSONArray("models")
@@ -783,13 +782,12 @@ class ApiKeyManager(
     // Dynamic OpenRouter Models Caching (24-Hour Cache)
     // -------------------------------------------------------------
     fun getCachedOpenRouterModels(): List<AiModelInfo> {
-        val json = prefs.getString(KEY_CACHED_OPENROUTER_MODELS_JSON, null)
-        if (json.isNullOrBlank()) {
-            return emptyList()
-        }
         return try {
-            parseOpenRouterModelsJson(json)
+            val json = prefs.getString(KEY_CACHED_OPENROUTER_MODELS_JSON, null)
+            if (json.isNullOrBlank()) emptyList() else parseOpenRouterModelsJson(json)
         } catch (e: Exception) {
+            prefs.edit().remove(KEY_CACHED_OPENROUTER_MODELS_JSON)
+                .remove(KEY_CACHED_OPENROUTER_TIMESTAMP).apply()
             emptyList()
         }
     }

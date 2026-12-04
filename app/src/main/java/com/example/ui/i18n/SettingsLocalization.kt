@@ -396,7 +396,7 @@ class SettingsStrings(
     val translationArabicLabel: String get() = translationLanguageArabic
     val colorSchemeButtonDesc: String get() = colorSheetTitle
     val exportButtonDesc: String get() = exportDialogTitle
-    val apiKeyRequiredTitle: String get() = apiKeyBannerTitle
+    fun apiKeyRequiredTitle(provider: com.example.data.ModelProvider): String = apiKeyBannerTitle.replace("%s", provider.displayName)
     val apiKeyRequiredSubtitle: String get() = apiKeyBannerSubtitle
     val settingsButtonLabel: String get() = apiKeyBannerButton
     val clearSearchInputDesc: String get() = clearKeyButton
@@ -795,22 +795,19 @@ class SettingsStrings(
         }
     }
 
-    fun generationErrorMessage(state: com.example.data.GenerationErrorState): String = when (state) {
-        is com.example.data.GenerationErrorState.MissingKey -> when (language) {
-            AppLanguage.EN -> "No API key configured."
-            AppLanguage.AR -> "لم يتم إعداد مفتاح API."
-            AppLanguage.DE -> "Kein API-Schlüssel eingerichtet."
-        }
+    fun generationErrorMessage(state: com.example.data.GenerationErrorState,
+        provider: com.example.data.ModelProvider = com.example.data.ModelProvider.GEMINI): String = when (state) {
+        is com.example.data.GenerationErrorState.MissingKey -> apiKeyRequiredTitle(provider)
 
         is com.example.data.GenerationErrorState.Offline,
         is com.example.data.GenerationErrorState.Timeout -> when (language) {
-            AppLanguage.EN -> "Unable to reach Google. Check your connection."
-            AppLanguage.AR -> "تعذر الاتصال بـ Google. تحقق من الإنترنت."
-            AppLanguage.DE -> "Keine Verbindung zu Google. Prüfe dein Internet."
+            AppLanguage.EN -> "Unable to reach ${provider.displayName}. Check your connection."
+            AppLanguage.AR -> "تعذر الاتصال بـ ${provider.displayName}. تحقق من الإنترنت."
+            AppLanguage.DE -> "Keine Verbindung zu ${provider.displayName}. Prüfe dein Internet."
         }
 
         is com.example.data.GenerationErrorState.AuthError -> {
-            val keyDesc = keySourceDisplayName(state.keySource)
+            val keyDesc = if (provider == com.example.data.ModelProvider.GEMINI) keySourceDisplayName(state.keySource) else provider.displayName
             when (language) {
                 AppLanguage.EN -> "API key rejected ($keyDesc). Update key in Settings."
                 AppLanguage.AR -> "تم رفض مفتاح API ($keyDesc). يرجى تحديث المفتاح في الإعدادات."
@@ -831,14 +828,14 @@ class SettingsStrings(
         }
 
         is com.example.data.GenerationErrorState.ServerOverloaded -> when (language) {
-            AppLanguage.EN -> "Google servers are temporarily experiencing high demand. All available models were tried — please try again shortly."
-            AppLanguage.AR -> "خادم Google مزدحم مؤقتاً. تمت تجربة جميع النماذج المتاحة، يرجى المحاولة بعد قليل."
-            AppLanguage.DE -> "Google-Server vorübergehend überlastet. Alle verfügbaren Modelle wurden getestet – bitte später erneut versuchen."
+            AppLanguage.EN -> "${provider.displayName} servers are temporarily experiencing high demand. All available models were tried — please try again shortly."
+            AppLanguage.AR -> "خادم ${provider.displayName} مزدحم مؤقتاً. تمت تجربة جميع النماذج المتاحة، يرجى المحاولة بعد قليل."
+            AppLanguage.DE -> "${provider.displayName}-Server vorübergehend überlastet. Alle verfügbaren Modelle wurden getestet – bitte später erneut versuchen."
         }
 
         is com.example.data.GenerationErrorState.FormatRejected -> when (language) {
-            AppLanguage.EN -> "Request format rejected by Gemini. Check details or choose another model."
-            AppLanguage.AR -> "تم رفض صيغة الطلب من Gemini. تحقق من التفاصيل أو اختر نموذجاً آخر."
+            AppLanguage.EN -> "Request format rejected by ${provider.displayName}. Check details or choose another model."
+            AppLanguage.AR -> "تم رفض صيغة الطلب من ${provider.displayName}. تحقق من التفاصيل أو اختر نموذجاً آخر."
             AppLanguage.DE -> "Anfrageformat abgelehnt. Details prüfen oder ein anderes Modell wählen."
         }
 
@@ -940,7 +937,7 @@ object AppStrings {
         testingKeyStatus = "Wird getestet...",
         testKeySuccess = "Schlüssel gültig!",
         testKeyFailure = "Test fehlgeschlagen",
-        remainingUsageLabel = "Restanfragen (Schätzung)",
+        remainingUsageLabel = "Verbleibende Anfragen",
         remainingDailyRequests = { remaining, total -> "$remaining / $total" },
 
         myNotebooksTitle = "Meine Notizbücher",
@@ -1064,7 +1061,7 @@ object AppStrings {
         colorModesLabel = "Farbmodi",
         harmonySuggestionsTitle = "Harmonie-Vorschläge",
         savedColorsTitle = "Gespeicherte Farben",
-        savedColorsSubtitle = "Tippen Sie auf eine Farbe, um sie auszuwählen, oder löschen Sie nicht mehr benötigte Farben.",
+        savedColorsSubtitle = "Wählen oder löschen",
         noSavedColorsText = "Keine gespeicherten Farben",
         addNewColorLabel = "Neue Farbe hinzufügen:",
         enterHexCodeLabel = "HEX-Farbcode eingeben",
@@ -1104,14 +1101,14 @@ object AppStrings {
         historyEmptyNoMatchesTitle = "Keine Treffer",
         historyEmptyTitle = "Kein Suchverlauf",
         historyEmptyNoMatchesSubtitle = { q -> "Kein Eintrag im Verlauf entspricht \"$q\"." },
-        historyEmptySubtitle = "Gesuchte Nomen und Verben erscheinen hier zur schnellen Wiederverwendung.",
+        historyEmptySubtitle = "Noch keine Einträge",
         resetSearchButton = "Suche zurücksetzen",
         clearHistoryConfirmTitle = "Suchverlauf leeren",
         clearHistoryConfirmText = "Möchten Sie wirklich alle Einträge aus dem Verlauf entfernen?",
         deleteHistoryItemConfirmTitle = "Eintrag löschen?",
         deleteHistoryItemConfirmText = "Möchten Sie diesen Eintrag aus dem Verlauf entfernen?",
-        apiKeyBannerTitle = "Gemini-Schlüssel erforderlich",
-        apiKeyBannerSubtitle = "Konfigurieren Sie Ihren API-Schlüssel in den Einstellungen, um deutsche Wörter zu analysieren.",
+        apiKeyBannerTitle = "%s-Schlüssel erforderlich",
+        apiKeyBannerSubtitle = "API-Schlüssel einrichten",
         apiKeyBannerButton = "Einstellungen",
         manualTranslationEditPlaceholder = "Übersetzung bearbeiten...",
         manualTranslationNewPlaceholder = "Eigene Übersetzung...",
@@ -1205,7 +1202,7 @@ object AppStrings {
         testingKeyStatus = "Testing key...",
         testKeySuccess = "Key valid!",
         testKeyFailure = "Test failed",
-        remainingUsageLabel = "Estimated requests left",
+        remainingUsageLabel = "Requests left",
         remainingDailyRequests = { remaining, total -> "$remaining / $total" },
 
         myNotebooksTitle = "My Notebooks",
@@ -1329,7 +1326,7 @@ object AppStrings {
         colorModesLabel = "Color Modes",
         harmonySuggestionsTitle = "Harmony Suggestions",
         savedColorsTitle = "Saved Colors",
-        savedColorsSubtitle = "Tap a color to select it, or delete colors you no longer need.",
+        savedColorsSubtitle = "Select or delete",
         noSavedColorsText = "No saved colors",
         addNewColorLabel = "Add new color:",
         enterHexCodeLabel = "Enter HEX code",
@@ -1369,14 +1366,14 @@ object AppStrings {
         historyEmptyNoMatchesTitle = "No matches",
         historyEmptyTitle = "No search history",
         historyEmptyNoMatchesSubtitle = { q -> "No entry in history matches \"$q\"." },
-        historyEmptySubtitle = "Searched nouns and verbs appear here for quick reuse.",
+        historyEmptySubtitle = "No entries yet",
         resetSearchButton = "Reset search",
         clearHistoryConfirmTitle = "Clear Search History",
         clearHistoryConfirmText = "Do you really want to remove all entries from the history?",
         deleteHistoryItemConfirmTitle = "Delete entry?",
         deleteHistoryItemConfirmText = "Do you want to remove this entry from the history?",
-        apiKeyBannerTitle = "Gemini key required",
-        apiKeyBannerSubtitle = "Configure your API key in Settings to analyze German noun declensions.",
+        apiKeyBannerTitle = "%s key required",
+        apiKeyBannerSubtitle = "Set API key",
         apiKeyBannerButton = "Settings",
         manualTranslationEditPlaceholder = "Edit translation...",
         manualTranslationNewPlaceholder = "Custom translation...",
@@ -1404,7 +1401,7 @@ object AppStrings {
         freeBadge = "مجاني",
 
         languageSectionTitle = "لغة التطبيق",
-        languageSectionSubtitle = "اختر لغة التطبيق والإعدادات وإدارة الدفاتر",
+        languageSectionSubtitle = "لغة التطبيق",
         langGermanName = "Deutsch",
         langEnglishName = "English",
         langArabicName = "العربية",
@@ -1470,7 +1467,7 @@ object AppStrings {
         testingKeyStatus = "جارٍ الاختبار...",
         testKeySuccess = "المفتاح صالح!",
         testKeyFailure = "فشل الاختبار",
-        remainingUsageLabel = "الطلبات المتبقية تقديريًا",
+        remainingUsageLabel = "الطلبات المتبقية",
         remainingDailyRequests = { remaining, total -> "$remaining / $total" },
 
         myNotebooksTitle = "دفاتر الملاحظات الخاصة بي",
@@ -1485,7 +1482,7 @@ object AppStrings {
         createButton = "تأكيد",
         notebookManagerTitle = "الدفاتر",
         loadFromJsonButton = "استيراد JSON",
-        loadFromJsonSubtitle = "استيراد دفتر كامل مع الإعدادات",
+        loadFromJsonSubtitle = "دفتر مع إعداداته",
         exportOptionsSectionTitle = "خيارات التصدير",
         exportSecurityNote = "",
         exportAllCombinedTitle = "ملف واحد",
@@ -1595,13 +1592,13 @@ object AppStrings {
         standardSizesLabel = "الأحجام القياسية:",
         customSizeLabel = "حجم مخصص:",
         fileSavedToast = "تم حفظ الملف بنجاح!",
-        naturePickerTitle = "نظام كرة التدرج اللوني الطبيعي",
+        naturePickerTitle = "كرة الألوان",
         naturePickerSubtitle = "عضوي • هادئ • جميل",
         colorPreviewLabel = "معاينة اللون",
         colorModesLabel = "أوضاع الألوان",
         harmonySuggestionsTitle = "اقتراحات التناغم اللوني",
         savedColorsTitle = "الألوان المحفوظة",
-        savedColorsSubtitle = "اضغط على لون لاختياره، أو احذف الألوان غير المطلوبة.",
+        savedColorsSubtitle = "اختيار أو حذف",
         noSavedColorsText = "لا توجد ألوان محفوظة بعد.",
         addNewColorLabel = "إضافة لون جديد:",
         enterHexCodeLabel = "أدخل رمز اللون السداسي HEX:",
@@ -1641,14 +1638,14 @@ object AppStrings {
         historyEmptyNoMatchesTitle = "لا توجد نتائج",
         historyEmptyTitle = "لا يوجد سجل بحث",
         historyEmptyNoMatchesSubtitle = { q -> "لا يوجد إدخال في السجل يطابق \"$q\"." },
-        historyEmptySubtitle = "تظهر الأسماء والأفعال التي بحثت عنها هنا لإعادة استخدامها بسرعة.",
+        historyEmptySubtitle = "لا توجد مدخلات",
         resetSearchButton = "إعادة ضبط البحث",
         clearHistoryConfirmTitle = "مسح سجل البحث",
         clearHistoryConfirmText = "هل تريد حقاً إزالة جميع الإدخالات من السجل؟",
         deleteHistoryItemConfirmTitle = "حذف الإدخال؟",
         deleteHistoryItemConfirmText = "هل تريد إزالة هذا الإدخال من السجل؟",
-        apiKeyBannerTitle = "مفتاح Gemini API مطلوب",
-        apiKeyBannerSubtitle = "قم بإعداد مفتاح API في الإعدادات لتحليل الكلمات الألمانية.",
+        apiKeyBannerTitle = "مفتاح %s مطلوب",
+        apiKeyBannerSubtitle = "أدخل مفتاح API",
         apiKeyBannerButton = "الإعدادات",
         manualTranslationEditPlaceholder = "تعديل الترجمة...",
         manualTranslationNewPlaceholder = "ترجمة خاصة...",

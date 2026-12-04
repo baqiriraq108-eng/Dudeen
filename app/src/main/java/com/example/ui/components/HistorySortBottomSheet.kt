@@ -494,8 +494,8 @@ fun HistorySortBottomSheet(
                 ) {
                     AutoSizingText(
                         text = strings.cancel,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = GeoOnSurface
                     )
@@ -516,8 +516,8 @@ fun HistorySortBottomSheet(
                 ) {
                     AutoSizingText(
                         text = strings.confirm,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimary
                     )
@@ -556,8 +556,8 @@ fun HistorySortBottomSheet(
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = GeoOnSurface,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -587,8 +587,8 @@ fun HistorySortBottomSheet(
                     ) {
                         AutoSizingText(
                             text = strings.confirm,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimary
                         )

@@ -230,18 +230,9 @@ fun SentenceResultView(
                 }
             }
 
-            if (currentManualTranslation.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                ManualTranslationDisplay(
-                    manualTranslation = currentManualTranslation,
-                    isDark = isDark,
-                    fontSize = 14.5.sp,
-                    testTag = "sentence_manual_translation"
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
             ManualTranslationInputRow(
+                    isDark = LocalIsDarkTheme.current,
+                    displayTag = "sentence_manual_translation",
                 currentManualTranslation = currentManualTranslation,
                 onSave = onSaveManualTranslation
             )
@@ -520,18 +511,9 @@ fun AdjektivResultView(
                 }
             }
 
-            if (currentManualTranslation.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                ManualTranslationDisplay(
-                    manualTranslation = currentManualTranslation,
-                    isDark = isDark,
-                    fontSize = 14.5.sp,
-                    testTag = "adjektiv_manual_translation"
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
             ManualTranslationInputRow(
+                    isDark = LocalIsDarkTheme.current,
+                    displayTag = "adjektiv_manual_translation",
                 currentManualTranslation = currentManualTranslation,
                 onSave = onSaveManualTranslation
             )
@@ -969,18 +951,9 @@ fun NomenListResultView(
                 }
             }
 
-            if (currentManualTranslation.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                ManualTranslationDisplay(
-                    manualTranslation = currentManualTranslation,
-                    isDark = isDark,
-                    fontSize = 14.5.sp,
-                    testTag = "nomen_list_manual_translation"
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
             ManualTranslationInputRow(
+                    isDark = LocalIsDarkTheme.current,
+                    displayTag = "nomen_list_manual_translation",
                 currentManualTranslation = currentManualTranslation,
                 onSave = onSaveManualTranslation
             )
@@ -1422,21 +1395,9 @@ fun DeclensionResultView(
                     }
                 }
 
-                if (currentManualTranslation.isNotBlank()) {
-                    val isDark = LocalIsDarkTheme.current
-                    Spacer(modifier = Modifier.height(4.dp))
-                    ManualTranslationDisplay(
-                        manualTranslation = currentManualTranslation,
-                        isDark = isDark,
-                        fontSize = 14.sp,
-                        textColor = GeoOnSurface,
-                        testTag = "noun_manual_translation"
-                    )
-                }
-
-                // Row 4: Manual translation input row (appears only in search result card)
-                Spacer(modifier = Modifier.height(8.dp))
                 ManualTranslationInputRow(
+                    isDark = LocalIsDarkTheme.current,
+                    displayTag = "noun_manual_translation",
                     currentManualTranslation = currentManualTranslation,
                     onSave = onSaveManualTranslation
                 )

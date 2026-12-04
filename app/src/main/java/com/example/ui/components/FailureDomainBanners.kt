@@ -120,6 +120,7 @@ fun GenerationErrorBanner(
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
+    provider: com.example.data.ModelProvider = com.example.data.ModelProvider.GEMINI,
     modifier: Modifier = Modifier
 ) {
     val needsSettingsAction = errorState is GenerationErrorState.MissingKey ||
@@ -166,7 +167,7 @@ fun GenerationErrorBanner(
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = strings.generationErrorMessage(errorState),
+                    text = strings.generationErrorMessage(errorState, provider),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onErrorContainer,

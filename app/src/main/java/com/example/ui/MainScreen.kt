@@ -1,5 +1,11 @@
 package com.example.ui
 
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.painterResource
+import androidx.compose.material.icons.outlined.ColorLens
+import androidx.compose.material.icons.outlined.LibraryBooks
+import androidx.compose.material.icons.outlined.IosShare
+import com.example.R
 import com.example.ui.theme.ControlMetrics
 import androidx.lifecycle.repeatOnLifecycle
 import android.app.Activity
@@ -79,6 +85,8 @@ import androidx.compose.material.icons.filled.Translate
 import com.example.data.GenerationErrorState
 import com.example.data.extractAttemptReport
 import com.example.data.local.WordHistoryEntity
+import com.example.ui.components.entryFrame
+import com.example.ui.components.EntryAction
 import com.example.ui.components.AutoSizingText
 import com.example.ui.components.FailoverNoticeBanner
 import com.example.ui.components.GenerationErrorBanner
@@ -446,85 +454,43 @@ fun MainScreen(
                         }
                     },
                     actions = {
-                        // Model Provider Icon (Clean icon without box, border or background)
-                        IconButton(
-                            onClick = { viewModel.onOpenApiKeyDialog() },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .testTag("active_model_pill")
+                        val surface = MaterialTheme.colorScheme.surfaceContainerHigh
+                        val shape = RoundedCornerShape(22.dp)
+                        Row(
+                            modifier = Modifier.padding(end = 8.dp).clip(shape)
+                                .background(surface).border(1.dp, GeoBorder, shape)
+                                .padding(horizontal = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            when (uiState.selectedProvider) {
-                                com.example.data.ModelProvider.GEMINI -> {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = "${uiState.selectedProvider.displayName} - ${activeModelInfo?.name ?: uiState.selectedModel}",
-                                        modifier = Modifier.size(24.dp),
-                                        tint = GeoPrimary
-                                    )
+                            IconButton(onClick = { viewModel.onOpenApiKeyDialog() },
+                                modifier = Modifier.size(42.dp).testTag("active_model_pill")) {
+                                val logo = when (uiState.selectedProvider) {
+                                    com.example.data.ModelProvider.GEMINI -> R.drawable.provider_gemini
+                                    com.example.data.ModelProvider.OPENROUTER -> if (surface.luminance() < 0.45f)
+                                        R.drawable.provider_router_cloud else R.drawable.provider_router_ink
                                 }
-                                com.example.data.ModelProvider.OPENROUTER -> {
-                                    Icon(
-                                        imageVector = Icons.Default.Hub,
-                                        contentDescription = "${uiState.selectedProvider.displayName} - ${activeModelInfo?.name ?: uiState.selectedModel}",
-                                        modifier = Modifier.size(24.dp),
-                                        tint = GeoPrimary
-                                    )
-                                }
+                                androidx.compose.foundation.Image(
+                                    painterResource(logo), "${uiState.selectedProvider.displayName} · ${activeModelInfo?.name ?: uiState.selectedModel}",
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            IconButton(onClick = { viewModel.onOpenColorWindow() },
+                                modifier = Modifier.size(42.dp).testTag("color_palette_button")) {
+                                Icon(Icons.Outlined.ColorLens, strings.colorSchemeButtonDesc, Modifier.size(21.dp), tint = GeoPrimary)
+                            }
+                            IconButton(onClick = { viewModel.onOpenGrammarTables() },
+                                modifier = Modifier.size(42.dp).testTag("grammar_tables_button")) {
+                                Icon(Icons.Outlined.LibraryBooks, when (uiState.appLanguage) {
+                                    "ar" -> "القواعد"
+                                    "en" -> "Grammar"
+                                    else -> "Grammatik"
+                                }, Modifier.size(21.dp), tint = GeoPrimary)
+                            }
+                            IconButton(onClick = { viewModel.onOpenExportDialog() },
+                                modifier = Modifier.size(42.dp).testTag("export_button")) {
+                                Icon(Icons.Outlined.IosShare, strings.exportButtonDesc, Modifier.size(21.dp), tint = GeoPrimary)
                             }
                         }
-
-                        Spacer(modifier = Modifier.width(2.dp))
-
-                        // Palette Button (Opens separate 100-Color Window BottomSheet, next to AI button)
-                        IconButton(
-                            onClick = { viewModel.onOpenColorWindow() },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("color_palette_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Palette,
-                                contentDescription = strings.colorSchemeButtonDesc,
-                                modifier = Modifier.size(24.dp),
-                                tint = GeoPrimary
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(2.dp))
-
-                        // Grammar Button (Monochrome MenuBook icon matching AI, Color, and Export buttons)
-                        IconButton(
-                            onClick = { viewModel.onOpenGrammarTables() },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("grammar_tables_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MenuBook,
-                                contentDescription = "Grammatik",
-                                tint = GeoPrimary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(2.dp))
-
-                        // Export Button (Icon: 📤 / File Upload, compact ~44-48dp, opens modern export dialog)
-                        IconButton(
-                            onClick = { viewModel.onOpenExportDialog() },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("export_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FileUpload,
-                                contentDescription = strings.exportButtonDesc,
-                                tint = GeoPrimary,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(8.dp))
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
@@ -602,7 +568,7 @@ fun MainScreen(
                                     )
                                     Column {
                                         Text(
-                                            text = strings.apiKeyRequiredTitle,
+                                            text = strings.apiKeyRequiredTitle(uiState.selectedProvider),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onErrorContainer
@@ -641,397 +607,328 @@ fun MainScreen(
                 }
 
                 // Nomen / Verb / Wörter / Adjektive Capsule Tape (matches notebook settings segmented capsules)
-                item(key = "grammar_type_toggle") {
-                    SearchCategoryCapsuleBar(
-                        selectedGrammarType = uiState.selectedGrammarType,
-                        strings = strings,
-                        onSelectType = { type -> viewModel.onGrammarTypeSelected(type) }
-                    )
-                }
+                item(key = "search_panel") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(20.dp)).background(GeoSurface)
+                        .border(1.dp, GeoBorder, RoundedCornerShape(20.dp)).padding(vertical = 4.dp)) {
+                        SearchCategoryCapsuleBar(
+                            selectedGrammarType = uiState.selectedGrammarType,
+                            strings = strings,
+                            onSelectType = { type -> viewModel.onGrammarTypeSelected(type) }
+                        )
 
-                // Search Bar Container: match_parent with 16dp side margins
-                item(key = "search_bar_container") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Search Input Field Container (match_parent remaining width, inner left/right padding)
                         Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(ControlMetrics.primary)
-                                .clip(ControlMetrics.shape)
-                                .background(GeoSurfaceVariant)
-                                .border(
-                                    if (GeoIsBoldTheme) 1.5.dp else 1.dp,
-                                    if (GeoIsBoldTheme) GeoGlowColor.copy(alpha = 0.5f) else GeoBorder,
-                                    ControlMetrics.shape
-                                )
-                                .padding(start = 8.dp, end = 6.dp),
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Leading search icon
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = GeoPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-
-                            Spacer(modifier = Modifier.width(5.dp))
-
-                            // Text Field + Placeholder Area
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (uiState.searchQuery.isEmpty()) {
-                                    Text(
-                                        text = when (uiState.selectedGrammarType) {
-                                            GrammarType.VERB -> strings.searchPlaceholderVerbs
-                                            GrammarType.NOMEN_LIST -> strings.searchPlaceholderWords
-                                            GrammarType.ADJEKTIV -> strings.searchPlaceholderAdjectives
-                                            else -> strings.searchPlaceholderExpressions
-                                        },
-                                        fontSize = 11.sp,
-                                        color = GeoOnSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Clip
-                                    )
-                                }
-
-                                BasicTextField(
-                                    value = uiState.searchQuery,
-                                    onValueChange = { viewModel.onQueryChange(it) },
-                                    singleLine = true,
-                                    maxLines = 1,
-                                    textStyle = TextStyle(
-                                        fontSize = 13.sp,
-                                        color = GeoOnSurface
-                                    ),
-                                    cursorBrush = SolidColor(GeoPrimary),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(onSearch = { viewModel.onSearch() }),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("search_input_field")
-                                )
-                            }
-
-                            // Voice Search Microphone Button inside search field
-                            IconButton(
-                                onClick = { launchVoiceSearch("main") },
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .testTag("main_voice_search_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Mic,
-                                    contentDescription = strings.voiceSearchDesc,
-                                    tint = GeoPrimary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-
-                            // Clear Button if search query is not empty
-                            if (uiState.searchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { viewModel.onQueryChange("") },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Clear,
-                                        contentDescription = strings.clearSearchInputDesc,
-                                        tint = GeoOutline,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Margin between elements: 8dp between the search field and the search button
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        // Search Submit Button (Standardized decline-button outlined style with fully visible label)
-                        OutlinedButton(
-                            onClick = {
-                                if (uiState.isSearching) {
-                                    viewModel.cancelSearch()
-                                } else {
-                                    viewModel.onSearch()
-                                }
-                            },
-                            enabled = true,
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
-                            border = BorderStroke(
-                                width = if (GeoIsBoldTheme) 1.5.dp else 1.dp,
-                                color = if (GeoIsBoldTheme) GeoGlowColor.copy(alpha = 0.5f) else GeoBorder
-                            ),
-                            shape = ControlMetrics.shape,
-                            modifier = Modifier
-                                .height(ControlMetrics.primary)
-                                .testTag("search_submit_button"),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-                        ) {
-                            if (uiState.isSearching) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        strokeWidth = 2.dp
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.Stop,
-                                        contentDescription = strings.cancelSearchDesc,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    AutoSizingText(
-                                        text = strings.stopButton,
-                                        maxFontSize = 13.5.sp,
-                                        minFontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            } else {
-                                AutoSizingText(
-                                    text = strings.searchButton,
-                                    maxFontSize = 13.5.sp,
-                                    minFontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Sprech-Tempo Speech Rate Control Slider Container
-                // Placed below search field & search button, centered horizontally, and directly above Suchverlauf & results
-                item(key = "speech_speed_control_container") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        SprechTempoControl(
-                            speed = ttsSpeed,
-                            onSpeedChange = { viewModel.setTtsSpeed(it) }
-                        )
-                    }
-                }
-
-                // B4: Subtle auto-dismissing Failover Switch Notice Banner
-                uiState.failoverNotice?.let { notice ->
-                    item(key = "failover_notice_banner") {
-                        FailoverNoticeBanner(
-                            notice = notice,
-                            strings = strings,
-                            containerColor = GeoPrimaryContainer.copy(alpha = 0.72f),
-                            contentColor = GeoOnPrimaryContainer,
-                            accentColor = GeoPrimary,
-                            borderColor = GeoBorder,
-                            onDismiss = { viewModel.onDismissFailoverNotice() }
-                        )
-                    }
-                }
-
-                // Failure Domain B: User-centric Generation Error Banner with hidden-by-default redacted diagnostics
-                uiState.generationErrorState?.let { genError ->
-                    item(key = "generation_error_banner") {
-                        val diagnostics = remember(genError) {
-                            viewModel.getRedactedDiagnostics(genError.extractAttemptReport())
-                        }
-                        GenerationErrorBanner(
-                            errorState = genError,
-                            strings = strings,
-                            redactedDiagnosticsText = diagnostics,
-                            onRetry = { viewModel.onRetryLastSearch() },
-                            onOpenSettings = { viewModel.onOpenApiKeyDialog() },
-                            onDismiss = { viewModel.onDismissGenerationError() }
-                        )
-                    }
-                }
-
-                // Searching Indicator
-                if (uiState.isSearching) {
-                    item(key = "searching_indicator") {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            shape = ControlMetrics.panel,
-                            border = BorderStroke(1.dp, GeoBorder),
-                            colors = CardDefaults.cardColors(containerColor = GeoSurfaceVariant),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                        ) {
+                            // Search Input Field Container (match_parent remaining width, inner left/right padding)
                             Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(20.dp),
-                                horizontalArrangement = Arrangement.Center,
+                                    .weight(1f)
+                                    .entryFrame(),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.5.dp,
-                                    color = GeoPrimary
+                                // Leading search icon
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = GeoPrimary,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Text(
-                                    text = if (uiState.selectedGrammarType == GrammarType.NOMEN_LIST) {
-                                        strings.translatingWordsStatus
-                                    } else if (uiState.selectedGrammarType == GrammarType.ADJEKTIV) {
-                                        strings.analyzingAdjectivesStatus
-                                    } else if (uiState.searchQuery.trim().split(SCREEN_WORD_SPLIT_REGEX).filter { it.isNotBlank() }.size >= 2) {
-                                        strings.translatingSentenceStatus
-                                    } else if (uiState.selectedGrammarType == GrammarType.VERB) {
-                                        strings.analyzingConjugationStatus
-                                    } else {
-                                        strings.analyzingDeclensionStatus
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = GeoOnSurface
-                                )
-                            }
-                        }
-                    }
-                }
 
-                // Grammar Result View: Noun, Verb, or Sentence
-                val hasActiveResult = (uiState.currentGrammarResult != null || uiState.currentResult != null) && !uiState.isSearching
-                if (hasActiveResult) {
-                    item(key = "active_grammar_result") {
-                        when (val grammarRes = uiState.currentGrammarResult) {
-                            is GrammarResult.Adjektiv -> {
-                                AdjektivResultView(
-                                    result = grammarRes.result,
-                                    onSpeak = { text, id -> viewModel.speakGerman(text, id) },
-                                    ttsSpeed = ttsSpeed,
-                                    onTtsSpeedChange = { viewModel.setTtsSpeed(it) },
-                                    currentlySpokenText = currentlySpokenText,
-                                    currentlySpokenId = currentlySpokenId,
-                                    currentManualTranslation = uiState.currentManualTranslation,
-                                    onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.ADJEKTIV.displayName, grammarRes.result.word) },
-                                    inputQuery = uiState.searchQuery
-                                )
-                            }
-                            is GrammarResult.Verb -> {
-                                VerbConjugationResultView(
-                                    result = grammarRes.conjugation,
-                                    onSpeak = { text, id -> viewModel.speakGerman(text, id) },
-                                    ttsSpeed = ttsSpeed,
-                                    onTtsSpeedChange = { viewModel.setTtsSpeed(it) },
-                                    currentlySpokenText = currentlySpokenText,
-                                    currentlySpokenId = currentlySpokenId,
-                                    currentManualTranslation = uiState.currentManualTranslation,
-                                    onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.VERB.displayName, grammarRes.conjugation.word) },
-                                    inputQuery = uiState.searchQuery
-                                )
-                            }
-                            is GrammarResult.Noun -> {
-                                DeclensionResultView(
-                                    result = grammarRes.declension,
-                                    selectedTab = uiState.selectedNumberTab,
-                                    onTabSelected = { viewModel.onSelectTab(it) },
-                                    onSpeak = { text, id -> viewModel.speakGerman(text, id) },
-                                    onSpeakTranslation = { text, id, lang -> viewModel.speakText(text, id, lang) },
-                                    onExport = { viewModel.onOpenExportDialog() },
-                                    ttsSpeed = ttsSpeed,
-                                    onTtsSpeedChange = { viewModel.setTtsSpeed(it) },
-                                    currentlySpokenText = currentlySpokenText,
-                                    currentlySpokenId = currentlySpokenId,
-                                    currentManualTranslation = uiState.currentManualTranslation,
-                                    onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.NOMEN.displayName, grammarRes.declension.word) },
-                                    inputQuery = uiState.searchQuery
-                                )
-                            }
-                            is GrammarResult.Sentence -> {
-                                SentenceResultView(
-                                    result = grammarRes.declension,
-                                    onSpeak = { text, id -> viewModel.speakGerman(text, id) },
-                                    currentlySpokenText = currentlySpokenText,
-                                    currentlySpokenId = currentlySpokenId,
-                                    currentManualTranslation = uiState.currentManualTranslation,
-                                    onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.SENTENCE.displayName, grammarRes.declension.word) },
-                                    inputQuery = uiState.searchQuery
-                                )
-                            }
-                            is GrammarResult.NomenList -> {
-                                NomenListResultView(
-                                    result = grammarRes.declension,
-                                    onSpeak = { text, id -> viewModel.speakGerman(text, id) },
-                                    currentlySpokenText = currentlySpokenText,
-                                    currentlySpokenId = currentlySpokenId,
-                                    currentManualTranslation = uiState.currentManualTranslation,
-                                    onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.NOMEN_LIST.displayName, grammarRes.declension.word) },
-                                    inputQuery = uiState.searchQuery
-                                )
-                            }
-                            null -> {
-                                uiState.currentResult?.let { nounRes ->
-                                    val isNomenList = uiState.selectedGrammarType == GrammarType.NOMEN_LIST ||
-                                        nounRes.gender.equals("Wörter", ignoreCase = true) ||
-                                        nounRes.gender.equals("Wort", ignoreCase = true) ||
-                                        nounRes.gender.equals("Nomen", ignoreCase = true)
-                                    val isSentence = !isNomenList && (nounRes.gender.equals("Satz", ignoreCase = true) ||
-                                        nounRes.gender == "–" ||
-                                        nounRes.word.trim().split(SCREEN_WORD_SPLIT_REGEX).filter { it.isNotBlank() }.size >= 2)
-                                    if (isNomenList) {
-                                        NomenListResultView(
-                                            result = nounRes,
-                                            onSpeak = { text, id -> viewModel.speakGerman(text, id) },
-                                            currentlySpokenText = currentlySpokenText,
-                                            currentlySpokenId = currentlySpokenId,
-                                            currentManualTranslation = uiState.currentManualTranslation,
-                                            onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.NOMEN_LIST.displayName, nounRes.word) },
-                                            inputQuery = uiState.searchQuery
+                                Spacer(modifier = Modifier.width(5.dp))
+
+                                // Text Field + Placeholder Area
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (uiState.searchQuery.isEmpty()) {
+                                        Text(
+                                            text = when (uiState.selectedGrammarType) {
+                                                GrammarType.VERB -> strings.searchPlaceholderVerbs
+                                                GrammarType.NOMEN_LIST -> strings.searchPlaceholderWords
+                                                GrammarType.ADJEKTIV -> strings.searchPlaceholderAdjectives
+                                                else -> strings.searchPlaceholderExpressions
+                                            },
+                                            fontSize = 12.sp, lineHeight = 15.sp,
+                                            color = GeoOnSurfaceVariant
                                         )
-                                    } else if (isSentence) {
-                                        SentenceResultView(
-                                            result = nounRes,
-                                            onSpeak = { text, id -> viewModel.speakGerman(text, id) },
-                                            currentlySpokenText = currentlySpokenText,
-                                            currentlySpokenId = currentlySpokenId,
-                                            currentManualTranslation = uiState.currentManualTranslation,
-                                            onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.SENTENCE.displayName, nounRes.word) },
-                                            inputQuery = uiState.searchQuery
-                                        )
-                                    } else {
-                                        DeclensionResultView(
-                                            result = nounRes,
-                                            selectedTab = uiState.selectedNumberTab,
-                                            onTabSelected = { viewModel.onSelectTab(it) },
-                                            onSpeak = { text, id -> viewModel.speakGerman(text, id) },
-                                            onExport = { viewModel.onOpenExportDialog() },
-                                            ttsSpeed = ttsSpeed,
-                                            onTtsSpeedChange = { viewModel.setTtsSpeed(it) },
-                                            currentlySpokenText = currentlySpokenText,
-                                            currentlySpokenId = currentlySpokenId,
-                                            currentManualTranslation = uiState.currentManualTranslation,
-                                            onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.NOMEN.displayName, nounRes.word) },
-                                            inputQuery = uiState.searchQuery
+                                    }
+
+                                    BasicTextField(
+                                        value = uiState.searchQuery,
+                                        onValueChange = { viewModel.onQueryChange(it) },
+                                        singleLine = true,
+                                        maxLines = 1,
+                                        textStyle = TextStyle(
+                                            fontSize = 13.sp,
+                                            color = GeoOnSurface
+                                        ),
+                                        cursorBrush = SolidColor(GeoPrimary),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(onSearch = { viewModel.onSearch() }),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("search_input_field")
+                                    )
+                                }
+
+                                // Voice Search Microphone Button inside search field
+                                IconButton(
+                                    onClick = { launchVoiceSearch("main") },
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("main_voice_search_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Mic,
+                                        contentDescription = strings.voiceSearchDesc,
+                                        tint = GeoPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+
+                                // Clear Button if search query is not empty
+                                if (uiState.searchQuery.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { viewModel.onQueryChange("") },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = strings.clearSearchInputDesc,
+                                            tint = GeoOutline,
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 }
                             }
+
+                            // Margin between elements: 8dp between the search field and the search button
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            // Search Submit Button (Standardized decline-button outlined style with fully visible label)
+                            EntryAction(if (uiState.isSearching) strings.stopButton else strings.searchButton, "search_submit_button") {
+                                if (uiState.isSearching) viewModel.cancelSearch() else viewModel.onSearch()
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SprechTempoControl(
+                                speed = ttsSpeed,
+                                onSpeedChange = { viewModel.setTtsSpeed(it) }
+                            )
+                        }
+
+
+                    // B4: Subtle auto-dismissing Failover Switch Notice Banner
+                    uiState.failoverNotice?.let { notice ->
+                        run {
+                            FailoverNoticeBanner(
+                                notice = notice,
+                                strings = strings,
+                                containerColor = GeoPrimaryContainer.copy(alpha = 0.72f),
+                                contentColor = GeoOnPrimaryContainer,
+                                accentColor = GeoPrimary,
+                                borderColor = GeoBorder,
+                                onDismiss = { viewModel.onDismissFailoverNotice() }
+                            )
                         }
                     }
 
-                    item(key = "spacer_after_result") {
-                        Spacer(modifier = Modifier.height(20.dp))
+                    // Failure Domain B: User-centric Generation Error Banner with hidden-by-default redacted diagnostics
+                    uiState.generationErrorState?.let { genError ->
+                        run {
+                            val diagnostics = remember(genError) {
+                                viewModel.getRedactedDiagnostics(genError.extractAttemptReport())
+                            }
+                            GenerationErrorBanner(
+                                errorState = genError,
+                                provider = uiState.selectedProvider,
+                                strings = strings,
+                                redactedDiagnosticsText = diagnostics,
+                                onRetry = { viewModel.onRetryLastSearch() },
+                                onOpenSettings = { viewModel.onOpenApiKeyDialog() },
+                                onDismiss = { viewModel.onDismissGenerationError() }
+                            )
+                        }
+                    }
+
+                    // Searching Indicator
+                    if (uiState.isSearching) {
+                        androidx.compose.runtime.key("searching_indicator") {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                shape = ControlMetrics.panel,
+                                border = BorderStroke(1.dp, GeoBorder),
+                                colors = CardDefaults.cardColors(containerColor = GeoSurfaceVariant),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(20.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = GeoPrimary
+                                    )
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Text(
+                                        text = if (uiState.selectedGrammarType == GrammarType.NOMEN_LIST) {
+                                            strings.translatingWordsStatus
+                                        } else if (uiState.selectedGrammarType == GrammarType.ADJEKTIV) {
+                                            strings.analyzingAdjectivesStatus
+                                        } else if (uiState.searchQuery.trim().split(SCREEN_WORD_SPLIT_REGEX).filter { it.isNotBlank() }.size >= 2) {
+                                            strings.translatingSentenceStatus
+                                        } else if (uiState.selectedGrammarType == GrammarType.VERB) {
+                                            strings.analyzingConjugationStatus
+                                        } else {
+                                            strings.analyzingDeclensionStatus
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = GeoOnSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Grammar Result View: Noun, Verb, or Sentence
+                    val hasActiveResult = (uiState.currentGrammarResult != null || uiState.currentResult != null) && !uiState.isSearching
+                    if (hasActiveResult) {
+                        androidx.compose.runtime.key("active_grammar_result") {
+                            when (val grammarRes = uiState.currentGrammarResult) {
+                                is GrammarResult.Adjektiv -> {
+                                    AdjektivResultView(
+                                        result = grammarRes.result,
+                                        onSpeak = { text, id -> viewModel.speakGerman(text, id) },
+                                        ttsSpeed = ttsSpeed,
+                                        onTtsSpeedChange = { viewModel.setTtsSpeed(it) },
+                                        currentlySpokenText = currentlySpokenText,
+                                        currentlySpokenId = currentlySpokenId,
+                                        currentManualTranslation = uiState.currentManualTranslation,
+                                        onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.ADJEKTIV.displayName, grammarRes.result.word) },
+                                        inputQuery = uiState.searchQuery
+                                    )
+                                }
+                                is GrammarResult.Verb -> {
+                                    VerbConjugationResultView(
+                                        result = grammarRes.conjugation,
+                                        onSpeak = { text, id -> viewModel.speakGerman(text, id) },
+                                        ttsSpeed = ttsSpeed,
+                                        onTtsSpeedChange = { viewModel.setTtsSpeed(it) },
+                                        currentlySpokenText = currentlySpokenText,
+                                        currentlySpokenId = currentlySpokenId,
+                                        currentManualTranslation = uiState.currentManualTranslation,
+                                        onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.VERB.displayName, grammarRes.conjugation.word) },
+                                        inputQuery = uiState.searchQuery
+                                    )
+                                }
+                                is GrammarResult.Noun -> {
+                                    DeclensionResultView(
+                                        result = grammarRes.declension,
+                                        selectedTab = uiState.selectedNumberTab,
+                                        onTabSelected = { viewModel.onSelectTab(it) },
+                                        onSpeak = { text, id -> viewModel.speakGerman(text, id) },
+                                        onSpeakTranslation = { text, id, lang -> viewModel.speakText(text, id, lang) },
+                                        onExport = { viewModel.onOpenExportDialog() },
+                                        ttsSpeed = ttsSpeed,
+                                        onTtsSpeedChange = { viewModel.setTtsSpeed(it) },
+                                        currentlySpokenText = currentlySpokenText,
+                                        currentlySpokenId = currentlySpokenId,
+                                        currentManualTranslation = uiState.currentManualTranslation,
+                                        onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.NOMEN.displayName, grammarRes.declension.word) },
+                                        inputQuery = uiState.searchQuery
+                                    )
+                                }
+                                is GrammarResult.Sentence -> {
+                                    SentenceResultView(
+                                        result = grammarRes.declension,
+                                        onSpeak = { text, id -> viewModel.speakGerman(text, id) },
+                                        currentlySpokenText = currentlySpokenText,
+                                        currentlySpokenId = currentlySpokenId,
+                                        currentManualTranslation = uiState.currentManualTranslation,
+                                        onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.SENTENCE.displayName, grammarRes.declension.word) },
+                                        inputQuery = uiState.searchQuery
+                                    )
+                                }
+                                is GrammarResult.NomenList -> {
+                                    NomenListResultView(
+                                        result = grammarRes.declension,
+                                        onSpeak = { text, id -> viewModel.speakGerman(text, id) },
+                                        currentlySpokenText = currentlySpokenText,
+                                        currentlySpokenId = currentlySpokenId,
+                                        currentManualTranslation = uiState.currentManualTranslation,
+                                        onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.NOMEN_LIST.displayName, grammarRes.declension.word) },
+                                        inputQuery = uiState.searchQuery
+                                    )
+                                }
+                                null -> {
+                                    uiState.currentResult?.let { nounRes ->
+                                        val isNomenList = uiState.selectedGrammarType == GrammarType.NOMEN_LIST ||
+                                            nounRes.gender.equals("Wörter", ignoreCase = true) ||
+                                            nounRes.gender.equals("Wort", ignoreCase = true) ||
+                                            nounRes.gender.equals("Nomen", ignoreCase = true)
+                                        val isSentence = !isNomenList && (nounRes.gender.equals("Satz", ignoreCase = true) ||
+                                            nounRes.gender == "–" ||
+                                            nounRes.word.trim().split(SCREEN_WORD_SPLIT_REGEX).filter { it.isNotBlank() }.size >= 2)
+                                        if (isNomenList) {
+                                            NomenListResultView(
+                                                result = nounRes,
+                                                onSpeak = { text, id -> viewModel.speakGerman(text, id) },
+                                                currentlySpokenText = currentlySpokenText,
+                                                currentlySpokenId = currentlySpokenId,
+                                                currentManualTranslation = uiState.currentManualTranslation,
+                                                onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.NOMEN_LIST.displayName, nounRes.word) },
+                                                inputQuery = uiState.searchQuery
+                                            )
+                                        } else if (isSentence) {
+                                            SentenceResultView(
+                                                result = nounRes,
+                                                onSpeak = { text, id -> viewModel.speakGerman(text, id) },
+                                                currentlySpokenText = currentlySpokenText,
+                                                currentlySpokenId = currentlySpokenId,
+                                                currentManualTranslation = uiState.currentManualTranslation,
+                                                onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.SENTENCE.displayName, nounRes.word) },
+                                                inputQuery = uiState.searchQuery
+                                            )
+                                        } else {
+                                            DeclensionResultView(
+                                                result = nounRes,
+                                                selectedTab = uiState.selectedNumberTab,
+                                                onTabSelected = { viewModel.onSelectTab(it) },
+                                                onSpeak = { text, id -> viewModel.speakGerman(text, id) },
+                                                onExport = { viewModel.onOpenExportDialog() },
+                                                ttsSpeed = ttsSpeed,
+                                                onTtsSpeedChange = { viewModel.setTtsSpeed(it) },
+                                                currentlySpokenText = currentlySpokenText,
+                                                currentlySpokenId = currentlySpokenId,
+                                                currentManualTranslation = uiState.currentManualTranslation,
+                                                onSaveManualTranslation = { viewModel.saveManualTranslation(it, GrammarType.NOMEN.displayName, nounRes.word) },
+                                                inputQuery = uiState.searchQuery
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                    }
                     }
                 }
 

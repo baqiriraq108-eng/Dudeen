@@ -2219,8 +2219,8 @@ fun UnifiedTwoButtonBar(
         ) {
             AutoSizingText(
                 text = cancelLabel,
-                maxFontSize = 13.sp,
-                minFontSize = 9.5.sp,
+                maxFontSize = 12.sp,
+                minFontSize = 10.sp,
                 color = palette.onSurface,
                 fontWeight = FontWeight.SemiBold
             )
@@ -2253,8 +2253,8 @@ fun UnifiedTwoButtonBar(
         ) {
             AutoSizingText(
                 text = confirmLabel,
-                maxFontSize = 13.sp,
-                minFontSize = 9.5.sp,
+                maxFontSize = 12.sp,
+                minFontSize = 10.sp,
                 color = confirmTextColor,
                 fontWeight = FontWeight.SemiBold
             )

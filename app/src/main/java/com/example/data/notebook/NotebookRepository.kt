@@ -45,6 +45,8 @@ class NotebookRepository(private val context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    val activeIdChanges by lazy { kotlinx.coroutines.flow.MutableStateFlow(getActiveNotebookId()) }
+
     var backupManager: NotebookBackupManager? = null
 
     @Volatile
@@ -86,16 +88,15 @@ class NotebookRepository(private val context: Context) {
      * app-specific external or internal storage if public Documents is restricted.
      */
     fun getBaseDeklinationDirectory(): File {
-        cachedBaseDir?.let { cached ->
-            if (cached.exists() && cached.isDirectory) {
-                return cached
-            }
+        cachedBaseDir?.let { return it }
+        prefs.getString("notebook_base_directory", null)?.let { persisted ->
+            return File(persisted).also { cachedBaseDir = it }
         }
-
         try {
             val publicDocs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
             val primaryBase = File(publicDocs, BASE_DEKLINATION_FOLDER)
             if (isDirWritableAndReadable(primaryBase)) {
+                prefs.edit().putString("notebook_base_directory", primaryBase.absolutePath).apply()
                 cachedBaseDir = primaryBase
                 return primaryBase
             }
@@ -106,6 +107,7 @@ class NotebookRepository(private val context: Context) {
             if (appExtDocs != null) {
                 val fallbackBase = File(appExtDocs, BASE_DEKLINATION_FOLDER)
                 if (isDirWritableAndReadable(fallbackBase)) {
+                    prefs.edit().putString("notebook_base_directory", fallbackBase.absolutePath).apply()
                     cachedBaseDir = fallbackBase
                     return fallbackBase
                 }
@@ -114,6 +116,7 @@ class NotebookRepository(private val context: Context) {
 
         val internalBase = File(context.filesDir, BASE_DEKLINATION_FOLDER)
         try { internalBase.mkdirs() } catch (_: Throwable) {}
+        prefs.edit().putString("notebook_base_directory", internalBase.absolutePath).apply()
         cachedBaseDir = internalBase
         return internalBase
     }
@@ -258,7 +261,7 @@ class NotebookRepository(private val context: Context) {
                         val targetHistory = File(targetSubDir, HISTORY_FILE_NAME)
                         if (legacyHistory.exists() && legacyHistory.length() > 0L) {
                             val currentTargetText = if (targetHistory.exists()) targetHistory.readText().trim() else ""
-                            if (currentTargetText.isEmpty() || currentTargetText == "[]") {
+                            if (currentTargetText.isEmpty()) {
                                 legacyHistory.copyTo(targetHistory, overwrite = true)
                             }
                         }
@@ -347,7 +350,7 @@ class NotebookRepository(private val context: Context) {
                                 nbSettingsFile.writeText(finalSettings.toJson(), Charsets.UTF_8)
                             }
                             val existingHistoryText = if (nbHistoryFile.exists()) nbHistoryFile.readText().trim() else ""
-                            if (existingHistoryText.isEmpty() || existingHistoryText == "[]") {
+                            if (existingHistoryText.isEmpty()) {
                                 nbHistoryFile.writeText(serializeHistoryToJson(parsed.words).toString(2), Charsets.UTF_8)
                             }
 
@@ -404,7 +407,7 @@ class NotebookRepository(private val context: Context) {
                             nbSettingsFile.writeText(finalSettings.toJson(), Charsets.UTF_8)
                         }
                         val existingHistoryText = if (nbHistoryFile.exists()) nbHistoryFile.readText().trim() else ""
-                        if ((existingHistoryText.isEmpty() || existingHistoryText == "[]") && parsed.words.isNotEmpty()) {
+                        if ((existingHistoryText.isEmpty()) && parsed.words.isNotEmpty()) {
                             nbHistoryFile.writeText(serializeHistoryToJson(parsed.words).toString(2), Charsets.UTF_8)
                         }
 
@@ -433,16 +436,9 @@ class NotebookRepository(private val context: Context) {
 
     private val duplicateSuffixRegex = Regex("""(?:\s*_\d+|\s*\(\d+\))+$""")
 
-    /**
-     * Strips trailing auto-generated duplicate suffixes such as `_1`, `_2`, `(2)`, `(3)`
-     * from a clean notebook name so accidental duplicate copies (`A1.1_1`, `A1.2_1`, `A1.1 (2)`)
-     * are recognized as the same logical notebook as `A1.1` / `A1.2`.
-     */
-    fun stripDuplicateNotebookSuffix(rawName: String): String {
-        val clean = ExportSharingManager.stripNotebookPrefix(rawName).trim()
-        val stripped = clean.replace(duplicateSuffixRegex, "").trim()
-        return stripped.ifBlank { clean }
-    }
+    // A numeric suffix may be part of a user-created notebook's identity.
+    fun stripDuplicateNotebookSuffix(rawName: String): String =
+        ExportSharingManager.stripNotebookPrefix(rawName).trim()
 
     /**
      * Consolidates any duplicate directories inside `internalRoot` that normalize to the same
@@ -605,10 +601,6 @@ class NotebookRepository(private val context: Context) {
 
             prefs.edit().putString(PREF_ACTIVE_NOTEBOOK, DEFAULT_NOTEBOOK_ID).apply()
             syncNotebookFileToNotebooksSubfolder(DEFAULT_NOTEBOOK_ID)
-        } else {
-            for (dir in notebookDirs) {
-                syncNotebookFileToNotebooksSubfolder(dir.name)
-            }
         }
         isInitialized = true
     }
@@ -647,6 +639,7 @@ class NotebookRepository(private val context: Context) {
                 .putString(PREF_ACTIVE_NOTEBOOK, id)
                 .putString(PREF_ACTIVE_NOTEBOOK_NAME, displayName)
                 .apply()
+            activeIdChanges.value = id
         }
     }
 
@@ -1297,7 +1290,8 @@ class NotebookRepository(private val context: Context) {
      */
     fun mergeItemsCumulatively(
         existingItems: List<WordHistoryEntity>,
-        incomingItems: List<WordHistoryEntity>
+        incomingItems: List<WordHistoryEntity>,
+        editedTranslationKey: String? = null
     ): List<WordHistoryEntity> {
         val retained = existingItems.associateByTo(LinkedHashMap()) { normalizeHistoryKey(it.word, it.type) }
         val added = LinkedHashMap<String, WordHistoryEntity>()
@@ -1320,7 +1314,7 @@ class NotebookRepository(private val context: Context) {
                     data = item.data.ifBlank { previous.data },
                     rawJsonResult = item.rawJsonResult.ifBlank { previous.rawJsonResult },
                     meaningEnglish = item.meaningEnglish.ifBlank { previous.meaningEnglish },
-                    manualTranslation = item.manualTranslation.ifBlank { previous.manualTranslation },
+                    manualTranslation = if (key == editedTranslationKey) item.manualTranslation else item.manualTranslation.ifBlank { previous.manualTranslation },
                     gender = item.gender.ifBlank { previous.gender },
                     genderArticle = item.genderArticle.ifBlank { previous.genderArticle }
                 )
@@ -1437,10 +1431,10 @@ class NotebookRepository(private val context: Context) {
      * Cumulatively merges `incomingItems` into the internal system backup `System_Backups/Notebook_<Name>.json`.
      */
     @Synchronized
-    fun syncInternalBackupCumulatively(notebookId: String, incomingItems: List<WordHistoryEntity>) {
+    fun syncInternalBackupCumulatively(notebookId: String, incomingItems: List<WordHistoryEntity>, editedTranslationKey: String? = null) {
         if (incomingItems.isEmpty()) return
         val existingBackup = loadSystemBackupHistory(notebookId)
-        val merged = mergeItemsCumulatively(existingBackup, incomingItems)
+        val merged = mergeItemsCumulatively(existingBackup, incomingItems, editedTranslationKey)
         saveSystemBackupHistory(notebookId, merged)
     }
 
@@ -1459,7 +1453,7 @@ class NotebookRepository(private val context: Context) {
             val existingBackup = loadSystemBackupHistory(notebookId).toMutableList()
             if (existingBackup.isEmpty()) return
             val removed = existingBackup.removeAll {
-                it.id == id || (word != null && type != null &&
+                ((word == null || type == null) && it.id == id) || (word != null && type != null &&
                     it.word.trim().equals(word.trim(), ignoreCase = true) &&
                     it.type.trim().equals(type.trim(), ignoreCase = true))
             }
@@ -1533,13 +1527,20 @@ class NotebookRepository(private val context: Context) {
         }
     }
 
+    private fun commitHistory(notebookId: String, items: List<WordHistoryEntity>): Boolean {
+        backupManager?.commitPrimary(notebookId, items)
+        return saveNotebookHistoryLocalOnly(notebookId, items)
+    }
+
     @Synchronized
     fun loadNotebookHistory(notebookId: String): List<WordHistoryEntity> {
-        val history = File(File(getRootDirectory(), notebookId), HISTORY_FILE_NAME)
-        if (history.exists() || File(history.path + ".bak").exists()) {
-            return loadNotebookHistoryLocalOnly(notebookId)
+        val external = backupManager?.loadHistoryFromPrimary(notebookId) ?: return loadNotebookHistoryLocalOnly(notebookId)
+        if (loadNotebookHistoryLocalOnly(notebookId) != external) {
+            val cache = File(File(getRootDirectory(), notebookId), HISTORY_FILE_NAME)
+            writeAtomic(cache, serializeHistoryToJson(external).toString())
+            wordCountCache.remove(cache.absolutePath)
         }
-        return backupManager?.loadHistoryFromPrimary(notebookId) ?: loadNotebookHistoryLocalOnly(notebookId)
+        return external
     }
 
     /**
@@ -1551,18 +1552,11 @@ class NotebookRepository(private val context: Context) {
     @Synchronized
     fun saveActiveHistory(items: List<WordHistoryEntity>, triggerBackup: Boolean = true): Boolean {
         val activeId = getActiveNotebookId()
-        val savedLocal = saveNotebookHistoryLocalOnly(activeId, items)
+        val savedLocal = commitHistory(activeId, items)
         if (!savedLocal) return false
-        if (triggerBackup) {
-            if (items.isNotEmpty()) {
-                syncInternalBackupCumulatively(activeId, items)
-                backupManager?.syncPrimaryOnly(activeId, items)
-                backupManager?.scheduleBackup(activeId)
-            } else {
-                backupManager?.syncClearAllPrimary(activeId)
-            }
-        } else if (items.isEmpty()) {
-            backupManager?.syncClearAllPrimary(activeId)
+        if (triggerBackup && items.isNotEmpty()) {
+            syncInternalBackupCumulatively(activeId, items)
+            backupManager?.scheduleBackup(activeId)
         }
         return savedLocal
     }
@@ -1574,13 +1568,7 @@ class NotebookRepository(private val context: Context) {
     @Synchronized
     fun saveActiveHistoryPrimaryOnly(items: List<WordHistoryEntity>): Boolean {
         val activeId = getActiveNotebookId()
-        val savedLocal = saveNotebookHistoryLocalOnly(activeId, items)
-        try {
-            backupManager?.syncPrimaryOnly(activeId, items)
-        } catch (e: Exception) {
-            Log.w(TAG, "Error syncing primary-only update: ${e.message}")
-        }
-        return savedLocal
+        return commitHistory(activeId, items)
     }
 
     /**
@@ -1590,12 +1578,12 @@ class NotebookRepository(private val context: Context) {
      *   - It stays in its original position with its original timestamp (updating manualTranslation in-place if changed).
      */
     @Synchronized
-    fun appendOrUpdateItemInActiveHistory(item: WordHistoryEntity): Boolean {
-        return appendOrUpdateItemInNotebook(getActiveNotebookId(), item)
+    fun appendOrUpdateItemInActiveHistory(item: WordHistoryEntity, translationEdited: Boolean = false): Boolean {
+        return appendOrUpdateItemInNotebook(getActiveNotebookId(), item, translationEdited)
     }
 
     @Synchronized
-    fun appendOrUpdateItemInNotebook(notebookId: String, item: WordHistoryEntity): Boolean {
+    fun appendOrUpdateItemInNotebook(notebookId: String, item: WordHistoryEntity, translationEdited: Boolean = false): Boolean {
         if (listAllNotebooks().none { it.id == notebookId }) return false
         val activeId = notebookId
         val items = loadNotebookHistory(notebookId).toMutableList()
@@ -1609,7 +1597,7 @@ class NotebookRepository(private val context: Context) {
         if (existingIndex >= 0) {
             // Item already exists in Primary Storage: keep its original position and original timestamp!
             val existing = items[existingIndex]
-            val effectiveManual = if (item.manualTranslation.isNotBlank()) {
+            val effectiveManual = if (translationEdited || item.manualTranslation.isNotBlank()) {
                 item.manualTranslation
             } else {
                 existing.manualTranslation
@@ -1624,7 +1612,7 @@ class NotebookRepository(private val context: Context) {
             )
             if (effectiveItem != existing) {
                 items[existingIndex] = effectiveItem
-                saved = saveNotebookHistoryLocalOnly(activeId, items)
+                saved = commitHistory(activeId, items)
             } else {
                 saved = true
             }
@@ -1634,21 +1622,21 @@ class NotebookRepository(private val context: Context) {
             effectiveItem = updated.first()
             items.clear()
             items.addAll(updated)
-            saved = saveNotebookHistoryLocalOnly(activeId, items)
+            saved = commitHistory(activeId, items)
         }
 
         if (!saved) return false
 
         // Keep the system backup in sync with the committed notebook.
         try {
-            syncInternalBackupCumulatively(activeId, items)
+            syncInternalBackupCumulatively(activeId, items, targetKey.takeIf { translationEdited })
         } catch (e: Exception) {
             Log.e(TAG, "Error syncing internal system backup", e)
         }
 
         // Sync to external Primary and Backup folders
         try {
-            backupManager?.syncEntryAdded(activeId, effectiveItem, fullUpdatedItems = items)
+            backupManager?.syncEntryAdded(activeId, effectiveItem, fullUpdatedItems = items, editedTranslationKey = targetKey.takeIf { translationEdited })
         } catch (e: Exception) {
             Log.e(TAG, "Error syncing added entry to backups", e)
         }
@@ -1664,12 +1652,12 @@ class NotebookRepository(private val context: Context) {
         val activeId = getActiveNotebookId()
         val items = loadActiveHistory().toMutableList()
         val removed = items.removeAll {
-            it.id == id || (word != null && type != null &&
+            ((word == null || type == null) && it.id == id) || (word != null && type != null &&
                 it.word.trim().equals(word.trim(), ignoreCase = true) &&
                 it.type.trim().equals(type.trim(), ignoreCase = true))
         }
         if (removed) {
-            saveNotebookHistoryLocalOnly(activeId, items)
+            commitHistory(activeId, items)
         }
         deleteFromInternalSystemBackup(activeId, id, word, type)
         try {
@@ -1687,13 +1675,7 @@ class NotebookRepository(private val context: Context) {
     @Synchronized
     fun clearActiveHistory(): Boolean {
         val activeId = getActiveNotebookId()
-        val cleared = saveNotebookHistoryLocalOnly(activeId, emptyList())
-        try {
-            backupManager?.syncClearAllPrimary(activeId)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error clearing primary backup storage", e)
-        }
-        return cleared
+        return commitHistory(activeId, emptyList())
     }
 
     /**
@@ -1704,7 +1686,7 @@ class NotebookRepository(private val context: Context) {
     @Synchronized
     fun promoteSystemBackupToPrimary(notebookId: String = getActiveNotebookId()): List<WordHistoryEntity> {
         val backupBaseline = loadSystemBackupHistory(notebookId)
-        saveNotebookHistoryLocalOnly(notebookId, backupBaseline)
+        commitHistory(notebookId, backupBaseline)
         saveSystemBackupHistory(notebookId, backupBaseline)
         try {
             backupManager?.syncPromotedBaselineToAllFolders(notebookId, backupBaseline)
@@ -1903,7 +1885,7 @@ class NotebookRepository(private val context: Context) {
         }
 
         // Write exact baseline to Primary storage, System_Backups baseline, and all registered folders
-        saveNotebookHistoryLocalOnly(targetId, words)
+        commitHistory(targetId, words)
         saveSystemBackupHistory(targetId, words)
         setActiveNotebookId(targetId)
 
@@ -2162,6 +2144,7 @@ class NotebookRepository(private val context: Context) {
      * If a Primary notebook with the same clean name already exists, cumulatively merges the
      * imported words into it without creating duplicate `A1.1_1` or `A1.1 (2)` notebooks in Primary.
      */
+    @Synchronized
     fun importSingleNotebookAsNew(
         name: String,
         words: List<WordHistoryEntity>,
@@ -2177,7 +2160,7 @@ class NotebookRepository(private val context: Context) {
 
         if (existingMatch != null) {
             val targetId = existingMatch.id
-            val existingWords = loadNotebookHistoryLocalOnly(targetId)
+            val existingWords = loadNotebookHistory(targetId)
             val mergedWords = mergeItemsCumulatively(existingWords, words)
             val currentSettings = loadNotebookSettings(targetId)
             val finalSettings = if (importedSettings != null) {
@@ -2193,7 +2176,7 @@ class NotebookRepository(private val context: Context) {
             }
             val targetDir = File(root, targetId).apply { mkdirs() }
             File(targetDir, SETTINGS_FILE_NAME).writeText(finalSettings.toJson())
-            saveNotebookHistoryLocalOnly(targetId, mergedWords)
+            commitHistory(targetId, mergedWords)
             syncInternalBackupCumulatively(targetId, mergedWords)
             setActiveNotebookId(targetId)
             backupManager?.scheduleBackup(targetId)
@@ -2217,8 +2200,7 @@ class NotebookRepository(private val context: Context) {
         ) ?: NotebookSettings(notebookName = cleanTargetName))
 
         File(targetDir, SETTINGS_FILE_NAME).writeText(finalSettings.toJson())
-        File(targetDir, HISTORY_FILE_NAME).writeText(serializeHistoryToJson(words).toString(2))
-        syncNotebookFileToNotebooksSubfolder(folderName)
+        check(commitHistory(folderName, words))
         syncInternalBackupCumulatively(folderName, words)
 
         val notebook = Notebook(

@@ -52,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.outlined.ManageSearch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -309,7 +310,7 @@ fun HistoryHeaderRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
-                imageVector = Icons.Default.History,
+                imageVector = Icons.Outlined.ManageSearch,
                 contentDescription = null,
                 tint = GeoPrimary,
                 modifier = Modifier.size(20.dp)
@@ -322,29 +323,16 @@ fun HistoryHeaderRow(
                 maxLines = 1,
                 softWrap = false
             )
-            if (hasItems) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(GeoPrimaryContainer)
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "$filteredCount",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = GeoOnPrimaryContainer
-                    )
-                }
-            }
+            Text(
+                text = filteredCount.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                color = GeoPrimary
+            )
         }
 
         if (hasItems) {
-            OutlinedButton(
+            TextButton(
                 onClick = onRequestClear,
-                shape = ControlMetrics.shape,
-                border = BorderStroke(1.dp, GeoBorder),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = GeoOnSurface),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier
                     .height(ControlMetrics.compact)
@@ -395,15 +383,7 @@ fun HistorySearchBar(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .height(ControlMetrics.standard)
-                .clip(ControlMetrics.shape)
-                .background(GeoSurfaceVariant)
-                .border(
-                    1.dp,
-                    if (GeoIsBoldTheme) GeoGlowColor.copy(alpha = 0.5f) else GeoBorder,
-                    ControlMetrics.shape
-                )
-                .padding(horizontal = 8.dp),
+                .entryFrame(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
@@ -422,10 +402,8 @@ fun HistorySearchBar(
                 if (searchQuery.isEmpty()) {
                     Text(
                         text = strings.searchHistoryPlaceholder,
-                        fontSize = 12.sp,
-                        color = GeoOnSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
+                        fontSize = 12.sp, lineHeight = 15.sp,
+                        color = GeoOnSurfaceVariant
                     )
                 }
 
@@ -435,7 +413,7 @@ fun HistorySearchBar(
                     singleLine = true,
                     maxLines = 1,
                     textStyle = TextStyle(
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         color = GeoOnSurface
                     ),
                     cursorBrush = SolidColor(GeoPrimary),
@@ -487,26 +465,10 @@ fun HistorySearchBar(
             }
         }
 
-        // Dedicated Search Action Button next to search input
-        Box(
-            modifier = Modifier
-                .size(ControlMetrics.standard)
-                .clip(ControlMetrics.shape)
-                .background(GeoPrimary)
-                .clickable {
-                    onSearchTrigger()
-                    focusManager.clearFocus()
-                    keyboardController?.hide()
-                }
-                .testTag("history_search_action_button"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Search,
-                contentDescription = strings.searchActionDesc,
-                tint = Color.White,
-                modifier = Modifier.size(17.dp)
-            )
+        EntryAction(strings.searchButton, "history_search_action_button") {
+            onSearchTrigger()
+            focusManager.clearFocus()
+            keyboardController?.hide()
         }
 
         // Sort Icon Button
@@ -681,8 +643,8 @@ fun ClearHistoryConfirmDialog(
                 ) {
                     AutoSizingText(
                         text = strings.cancel,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         color = GeoOnSurface,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -702,8 +664,8 @@ fun ClearHistoryConfirmDialog(
                 ) {
                     AutoSizingText(
                         text = strings.confirm,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onError,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -762,8 +724,8 @@ fun DeleteHistoryItemConfirmDialog(
                 ) {
                     AutoSizingText(
                         text = strings.cancel,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         color = GeoOnSurface,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -783,8 +745,8 @@ fun DeleteHistoryItemConfirmDialog(
                 ) {
                     AutoSizingText(
                         text = strings.confirm,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onError,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -812,31 +774,30 @@ fun LazyListScope.historySectionItems(
     onVoiceSearchClick: () -> Unit = {}
 ) {
     item(key = "history_header_row") {
-        HistoryHeaderRow(
-            filteredCount = filteredList.size,
-            hasItems = historyList.isNotEmpty(),
-            onRequestClear = onRequestClearAll
-        )
-    }
-
-    item(key = "history_search_box") {
-        HistorySearchBar(
-            searchQuery = historySearchQuery,
-            onQueryChange = onSearchQueryChange,
-            onSearchTrigger = {},
-            onOpenSortSheet = onOpenSortSheet,
-            isSortActive = isSortActive,
-            onVoiceSearchClick = onVoiceSearchClick
-        )
-    }
-
-    if (historyList.isNotEmpty()) {
-        item(key = "history_filter_pills") {
-            HistoryFilterPills(
-                selectedFilterIndex = selectedFilterIndex,
-                onFilterChanged = onFilterChanged
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(20.dp)).background(GeoSurface)
+            .border(1.dp, GeoBorder, RoundedCornerShape(20.dp)).padding(6.dp)) {
+            HistoryHeaderRow(
+                filteredCount = filteredList.size,
+                hasItems = historyList.isNotEmpty(),
+                onRequestClear = onRequestClearAll
             )
-        }
+
+            HistorySearchBar(
+                searchQuery = historySearchQuery,
+                onQueryChange = onSearchQueryChange,
+                onSearchTrigger = {},
+                onOpenSortSheet = onOpenSortSheet,
+                isSortActive = isSortActive,
+                onVoiceSearchClick = onVoiceSearchClick
+            )
+            if (historyList.isNotEmpty()) {
+                HistoryFilterPills(
+                    selectedFilterIndex = selectedFilterIndex,
+                    onFilterChanged = onFilterChanged
+                )
+            }
+    }
     }
 
     if (filteredList.isEmpty()) {

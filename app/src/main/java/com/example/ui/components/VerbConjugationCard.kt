@@ -444,20 +444,9 @@ fun VerbConjugationResultView(
                     }
                 }
 
-                if (currentManualTranslation.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    ManualTranslationDisplay(
-                        manualTranslation = currentManualTranslation,
-                        isDark = isDark,
-                        fontSize = 14.sp,
-                        textColor = GeoOnSurface,
-                        testTag = "verb_manual_translation_row"
-                    )
-                }
-
-                // Manual translation input row (appears only in the search result card)
-                Spacer(modifier = Modifier.height(8.dp))
                 ManualTranslationInputRow(
+                    isDark = isDark,
+                    displayTag = "verb_manual_translation_row",
                     currentManualTranslation = currentManualTranslation,
                     onSave = onSaveManualTranslation
                 )

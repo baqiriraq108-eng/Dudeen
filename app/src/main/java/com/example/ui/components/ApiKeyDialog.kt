@@ -44,7 +44,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.example.R
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
@@ -356,14 +360,14 @@ fun ApiKeyDialog(
                                 // A. AI Provider Dropdown
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     SheetSectionLabel(
-                                        icon = Icons.Default.AutoAwesome,
+                                        provider = selectedProvider,
                                         title = strings.aiProviderTitle,
                                         accentColor = accentColor,
                                         primaryText = primaryText
                                     )
 
                                     Box(modifier = Modifier.fillMaxWidth()) {
-                                        val providerIcon = providerIconFor(selectedProvider)
+                                        
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -376,12 +380,7 @@ fun ApiKeyDialog(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = providerIcon,
-                                                contentDescription = null,
-                                                tint = accentColor,
-                                                modifier = Modifier.size(16.dp)
-                                            )
+                                            ProviderMark(selectedProvider, Modifier.size(16.dp))
                                             Text(
                                                 text = selectedProvider.displayName,
                                                 fontSize = 13.sp,
@@ -416,12 +415,7 @@ fun ApiKeyDialog(
                                                             verticalAlignment = Alignment.CenterVertically,
                                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                                         ) {
-                                                            Icon(
-                                                                imageVector = providerIconFor(provider),
-                                                                contentDescription = null,
-                                                                tint = if (isSelected) accentColor else mutedText,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
+                                                            ProviderMark(provider, Modifier.size(16.dp))
                                                             Text(
                                                                 text = provider.displayName,
                                                                 fontSize = 13.sp,
@@ -463,51 +457,78 @@ fun ApiKeyDialog(
                                         strings.noModelsFound
                                     }
                                     SheetSectionLabel(
-                                        icon = providerIconFor(selectedProvider),
+                                        provider = selectedProvider,
                                         title = strings.activeModelTitle,
                                         accentColor = accentColor,
                                         primaryText = primaryText
                                     )
 
                                     Box(modifier = Modifier.fillMaxWidth()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .defaultMinSize(minHeight = modelControlHeight)
-                                                .clip(ControlMetrics.shape)
-                                                .background(controlSurface)
-                                                .clickable {
-                                                    modelDropdownExpanded = true
-                                                    onModelDropdownOpened()
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 9.dp)
-                                                .testTag("model_dropdown_button"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = providerIconFor(selectedProvider),
-                                                contentDescription = null,
-                                                tint = accentColor,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = activeModelInfo?.name ?: effectiveId,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = primaryText,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Default.KeyboardArrowDown,
-                                                contentDescription = null,
-                                                tint = mutedText,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
+                                        Row(modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = modelControlHeight).fillMaxHeight()
+                                                    .clip(ControlMetrics.shape)
+                                                    .background(controlSurface)
+                                                    .clickable {
+                                                        modelDropdownExpanded = true
+                                                        onModelDropdownOpened()
+                                                    }
+                                                    .testTag("model_dropdown_button")
+                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                ProviderMark(selectedProvider, Modifier.size(16.dp))
+                                                Text(
+                                                    text = activeModelInfo?.name ?: effectiveId,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = primaryText,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = null,
+                                                    tint = mutedText,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
 
+                                            IconButton(
+                                                onClick = {
+                                                    if (selectedProvider == ModelProvider.GEMINI) {
+                                                        onRefreshGeminiModels()
+                                                    } else {
+                                                        onRefreshOpenRouterModels()
+                                                    }
+                                                },
+                                                enabled = !isRefreshingModels,
+                                                modifier = Modifier
+                                                    .width(modelControlHeight).fillMaxHeight()
+                                                    .clip(ControlMetrics.shape)
+                                                    .background(controlSurface)
+                                                    .testTag("dropdown_refresh_models_button")
+                                            ) {
+                                                if (isRefreshingModels) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = accentColor
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Refresh,
+                                                        contentDescription = strings.refreshModelsTooltip,
+                                                        tint = accentColor,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                         val filteredModels = remember(availableModels, modelSearchQuery, showFreeOnly, selectedProvider) {
                                             availableModels.filter { model ->
                                                 val matchesQuery = model.name.contains(modelSearchQuery, ignoreCase = true) ||
@@ -519,7 +540,7 @@ fun ApiKeyDialog(
                                                 matchesQuery && matchesTier
                                             }
                                         }
-                                        // Searchable & Filterable Model Popup with Live Refresh button inside dropdown
+                                        // Searchable model menu
                                         DropdownMenu(
                                             expanded = modelDropdownExpanded,
                                             onDismissRequest = {
@@ -540,7 +561,7 @@ fun ApiKeyDialog(
                                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                // Search Box + In-Dropdown Refresh Button Row
+                                                // Model search
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -604,36 +625,7 @@ fun ApiKeyDialog(
                                                         }
                                                     )
 
-                                                    IconButton(
-                                                        onClick = {
-                                                            if (selectedProvider == ModelProvider.GEMINI) {
-                                                                onRefreshGeminiModels()
-                                                            } else {
-                                                                onRefreshOpenRouterModels()
-                                                            }
-                                                        },
-                                                        enabled = !isRefreshingModels,
-                                                        modifier = Modifier
-                                                            .size(modelControlHeight)
-                                                            .clip(ControlMetrics.shape)
-                                                            .background(controlSurface)
-                                                            .testTag("dropdown_refresh_models_button")
-                                                    ) {
-                                                        if (isRefreshingModels) {
-                                                            CircularProgressIndicator(
-                                                                modifier = Modifier.size(18.dp),
-                                                                strokeWidth = 2.dp,
-                                                                color = accentColor
-                                                            )
-                                                        } else {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Refresh,
-                                                                contentDescription = strings.refreshModelsTooltip,
-                                                                tint = accentColor,
-                                                                modifier = Modifier.size(18.dp)
-                                                            )
-                                                        }
-                                                    }
+
                                                 }
 
                                                 // Clean Filter Toggle Pill + Count
@@ -698,7 +690,7 @@ fun ApiKeyDialog(
                                                 }
                                                 if (!dropdownBannerText.isNullOrBlank()) {
                                                     CatalogStatusStrip(
-                                                        text = dropdownBannerText,
+                                                    provider = selectedProvider,                                                        text = dropdownBannerText,
                                                         catalogUiState = catalogUiState,
                                                         accentColor = accentColor,
                                                         mutedText = mutedText,
@@ -776,12 +768,7 @@ fun ApiKeyDialog(
                                                                         verticalAlignment = Alignment.CenterVertically,
                                                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                                     ) {
-                                                                        Icon(
-                                                                            imageVector = providerIconFor(model.provider),
-                                                                            contentDescription = null,
-                                                                            tint = if (isActiveWorking) accentColor else mutedText,
-                                                                            modifier = Modifier.size(14.dp)
-                                                                        )
+                                                                        ProviderMark(model.provider, Modifier.size(14.dp))
                                                                         Text(
                                                                             text = model.name,
                                                                             fontWeight = if (isActiveWorking || isDefault) FontWeight.SemiBold else FontWeight.Medium,
@@ -907,7 +894,7 @@ fun ApiKeyDialog(
                                         defaultModel.isNotBlank()
                                     ) {
                                         CatalogStatusStrip(
-                                            text = "${strings.defaultModelUnavailableNotice}: $defaultModel",
+                                                    provider = selectedProvider,                                            text = "${strings.defaultModelUnavailableNotice}: $defaultModel",
                                             catalogUiState = CatalogUiState.EmptyCompatible(hasPreviousCache = true),
                                             accentColor = accentColor,
                                             mutedText = mutedText,
@@ -925,7 +912,7 @@ fun ApiKeyDialog(
                                     }
                                     if (!statusTextForBanner.isNullOrBlank()) {
                                         CatalogStatusStrip(
-                                            text = statusTextForBanner,
+                                                    provider = selectedProvider,                                            text = statusTextForBanner,
                                             catalogUiState = catalogUiState,
                                             accentColor = accentColor,
                                             mutedText = mutedText,
@@ -937,7 +924,7 @@ fun ApiKeyDialog(
                                     // B10: Unsaved-key preview hint prompting Confirm to save
                                     if (selectedProvider == ModelProvider.GEMINI && showSaveUnsavedKeyHint) {
                                         CatalogStatusStrip(
-                                            text = strings.unsavedKeySaveHint,
+                                                    provider = selectedProvider,                                            text = strings.unsavedKeySaveHint,
                                             catalogUiState = CatalogUiState.CachedFallback(
                                                 reason = CatalogFallbackReason.KEY_CHANGED,
                                                 cachedAtMillis = currentClockMillis,
@@ -1187,8 +1174,6 @@ fun ApiKeyDialog(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = primaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Box(
@@ -1547,8 +1532,8 @@ fun ApiKeyDialog(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     AutoSizingText(
                                         text = strings.cancel,
-                                        maxFontSize = 13.sp,
-                                        minFontSize = 9.5.sp,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 10.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = primaryText
                                     )
@@ -1576,8 +1561,8 @@ fun ApiKeyDialog(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     AutoSizingText(
                                         text = strings.confirm,
-                                        maxFontSize = 13.sp,
-                                        minFontSize = 9.5.sp,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onPrimary
                                     )
@@ -1593,7 +1578,8 @@ fun ApiKeyDialog(
 
 @Composable
 private fun SheetSectionLabel(
-    icon: ImageVector,
+    icon: ImageVector? = null,
+    provider: ModelProvider? = null,
     title: String,
     accentColor: Color,
     primaryText: Color
@@ -1602,7 +1588,7 @@ private fun SheetSectionLabel(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(
+        if (provider != null) ProviderMark(provider, Modifier.size(18.dp)) else if (icon != null) Icon(
             imageVector = icon,
             contentDescription = null,
             tint = accentColor,
@@ -1619,9 +1605,14 @@ private fun SheetSectionLabel(
     }
 }
 
-private fun providerIconFor(provider: ModelProvider): ImageVector = when (provider) {
-    ModelProvider.GEMINI -> Icons.Default.AutoAwesome
-    ModelProvider.OPENROUTER -> Icons.Default.Hub
+@Composable
+private fun ProviderMark(provider: ModelProvider, modifier: Modifier) {
+    val logo = when (provider) {
+        ModelProvider.GEMINI -> R.drawable.provider_gemini
+        ModelProvider.OPENROUTER -> if (MaterialTheme.colorScheme.surface.luminance() < 0.45f)
+            R.drawable.provider_router_cloud else R.drawable.provider_router_ink
+    }
+    Image(painterResource(logo), null, modifier)
 }
 
 @Composable
@@ -1658,7 +1649,7 @@ private fun CompactModelBadge(
 
 @Composable
 private fun CatalogStatusStrip(
-    text: String,
+    provider: ModelProvider,    text: String,
     catalogUiState: CatalogUiState?,
     accentColor: Color,
     mutedText: Color,
@@ -1694,7 +1685,7 @@ private fun CatalogStatusStrip(
             Icons.Default.CloudOff
         isOfflineOrFallback -> Icons.Default.WarningAmber
         isFresh -> Icons.Default.CheckCircle
-        else -> Icons.Default.AutoAwesome
+        else -> null
     }
 
     Row(
@@ -1714,6 +1705,8 @@ private fun CatalogStatusStrip(
                 strokeWidth = 2.dp,
                 color = accentColor
             )
+        } else if (icon == null) {
+            ProviderMark(provider, Modifier.size(15.dp))
         } else {
             Icon(
                 imageVector = icon,

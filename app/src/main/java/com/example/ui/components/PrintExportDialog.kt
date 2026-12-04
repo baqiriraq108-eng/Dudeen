@@ -763,8 +763,8 @@ fun PrintExportDialog(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     AutoSizingText(
                                         text = strings.cancel,
-                                        maxFontSize = 13.sp,
-                                        minFontSize = 9.5.sp,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 10.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = primaryText
                                     )
@@ -809,8 +809,8 @@ fun PrintExportDialog(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     AutoSizingText(
                                         text = strings.share,
-                                        maxFontSize = 13.sp,
-                                        minFontSize = 9.5.sp,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 10.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = primaryText
                                     )
@@ -859,8 +859,8 @@ fun PrintExportDialog(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     AutoSizingText(
                                         text = strings.confirm,
-                                        maxFontSize = 13.sp,
-                                        minFontSize = 9.5.sp,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onPrimary
                                     )
@@ -2011,8 +2011,8 @@ private fun FontSizePickerDialog(
                         ) {
                             AutoSizingText(
                                 text = strings.cancel,
-                                maxFontSize = 13.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -2042,8 +2042,8 @@ private fun FontSizePickerDialog(
                         ) {
                             AutoSizingText(
                                 text = strings.confirm,
-                                maxFontSize = 13.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )

@@ -282,7 +282,7 @@ class NotebookBackupManager(
                 }
 
                 // Sync baseline cumulatively into Internal System Backup
-                notebookRepository.syncInternalBackupCumulatively(nb.id, baselineWords)
+                notebookRepository.saveSystemBackupHistory(nb.id, baselineWords)
 
                 // Sync baseline cumulatively into all other Backup folders (including the old Primary folder)
                 for (i in updatedFolders.indices) {
@@ -297,9 +297,7 @@ class NotebookBackupManager(
                         continue
                     }
                     if (!isFolderReachable(folder)) continue
-                    val existingInBackup = readNotebookWordsFromFolder(folder, fileName).orEmpty()
-                    val mergedForBackup = notebookRepository.mergeItemsCumulatively(existingInBackup, baselineWords)
-                    val backupJson = notebookRepository.buildNotebookJsonString(nb.id, mergedForBackup)
+                    val backupJson = notebookRepository.buildNotebookJsonString(nb.id, baselineWords)
                     if (writeNotebookJsonToFolder(folder, fileName, backupJson)) {
                         updatedFolders[i] = folder.copy(
                             isReachable = true,
@@ -535,208 +533,115 @@ class NotebookBackupManager(
      */
     private fun parseWordsFromNotebookOrHistoryJson(text: String): List<WordHistoryEntity> {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return emptyList()
+        require(trimmed.isNotEmpty()) { "Empty notebook file" }
         if (trimmed.startsWith("[")) {
             return notebookRepository.parseJsonHistory(trimmed)
         }
         val root = JSONObject(trimmed)
         val historyArray = root.optJSONArray("words") ?: root.optJSONArray("history")
-        return if (historyArray != null) {
-            notebookRepository.parseJsonHistory(historyArray.toString())
-        } else {
-            emptyList()
-        }
+        return notebookRepository.parseJsonHistory(requireNotNull(historyArray).toString())
     }
 
     /**
      * Reads existing words for a notebook from a registered backup folder.
      * Seamlessly supports both the new `Notebooks/Notebook_<Name>.json` layout and legacy `<Name>.json` files.
      */
-    fun readNotebookWordsFromFolder(folder: BackupFolder, fileName: String): List<WordHistoryEntity>? {
-        val cleanName = ExportSharingManager.stripNotebookPrefix(fileName).ifBlank { "Notizbuch" }
-        val prefixedName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = "Notizbuch")
-        val legacyName = "${ExportSharingManager.sanitizeFileName(cleanName, defaultName = "Notizbuch")}.json"
-
-        if (folder.uri.scheme == "file") {
-            return try {
-                val dir = java.io.File(folder.uri.path ?: return null)
-                val notebooksSub = java.io.File(dir, ExportSharingManager.SUBFOLDER_NOTEBOOKS)
-                val sysBackupsSub = java.io.File(dir, ExportSharingManager.SUBFOLDER_SYSTEM_BACKUPS)
-                val candidates = listOf(
-                    java.io.File(notebooksSub, prefixedName),
-                    java.io.File(notebooksSub, fileName),
-                    java.io.File(notebooksSub, legacyName),
-                    java.io.File(dir, prefixedName),
-                    java.io.File(dir, fileName),
-                    java.io.File(dir, legacyName),
-                    java.io.File(sysBackupsSub, prefixedName),
-                    java.io.File(sysBackupsSub, legacyName)
-                )
-                val targetFile = candidates.firstOrNull { it.exists() && it.isFile && it.canRead() } ?: return null
-                val text = targetFile.readText(Charsets.UTF_8)
-                parseWordsFromNotebookOrHistoryJson(text)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed reading words from file ${folder.displayName}", e)
-                null
+    private fun notebookDocument(folder: BackupFolder, fileName: String, create: Boolean): DocumentFile? {
+        val root = getDocumentDir(context, folder.uri)
+            ?: throw java.io.IOException("Cannot open ${folder.displayName}")
+        check(root.exists() && root.canRead()) { "Cannot read ${folder.displayName}" }
+        val clean = ExportSharingManager.stripNotebookPrefix(fileName)
+        val name = ExportSharingManager.buildNotebookFileName(clean, defaultName = "Notizbuch")
+        val legacy = ExportSharingManager.sanitizeFileName(clean, defaultName = "Notizbuch") + ".json"
+        val sub = if (root.name.equals(ExportSharingManager.SUBFOLDER_NOTEBOOKS, true)) root
+            else root.findFile(ExportSharingManager.SUBFOLDER_NOTEBOOKS)
+        for (directory in listOfNotNull(sub, root).distinctBy { it.uri }) {
+            for (candidate in listOf(name, legacy).distinct()) {
+                directory.findFile(candidate)?.let { return it }
             }
         }
-
-        val docDir = getDocumentDir(context, folder.uri) ?: return null
-        if (!docDir.exists() || !docDir.canRead()) return null
-        val notebooksSub = docDir.findFile(ExportSharingManager.SUBFOLDER_NOTEBOOKS)
-        val sysBackupsSub = docDir.findFile(ExportSharingManager.SUBFOLDER_SYSTEM_BACKUPS)
-        val targetDoc = notebooksSub?.findFile(prefixedName)
-            ?: notebooksSub?.findFile(fileName)
-            ?: notebooksSub?.findFile(legacyName)
-            ?: docDir.findFile(prefixedName)
-            ?: docDir.findFile(fileName)
-            ?: docDir.findFile(legacyName)
-            ?: sysBackupsSub?.findFile(prefixedName)
-            ?: sysBackupsSub?.findFile(legacyName)
-            ?: return null
-
-        return try {
-            context.contentResolver.openInputStream(targetDoc.uri)?.use { stream ->
-                val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                parseWordsFromNotebookOrHistoryJson(text)
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed reading words from ${folder.displayName}", e)
-            null
+        if (!create) return null
+        val directory = sub ?: root.createDirectory(ExportSharingManager.SUBFOLDER_NOTEBOOKS)
+        if (directory?.uri?.scheme == "file") {
+            val file = java.io.File(requireNotNull(directory.uri.path), name)
+            return DocumentFile.fromFile(file)
         }
+        return directory?.createFile("application/json", name)
     }
 
-    /**
-     * Writes formatted notebook JSON content into the `Notebooks/` subfolder of a registered folder
-     * using the standardized `Notebook_<Name>.json` naming convention, and cleans up any legacy root copy
-     * by moving it into `System_Backups/`.
-     */
+    private fun pendingKey(folder: BackupFolder, fileName: String) =
+        "pending:${folder.uriString}:${ExportSharingManager.buildNotebookFileName(fileName)}"
+
+    private fun applyPendingBackup(folder: BackupFolder, fileName: String) {
+        val key = pendingKey(folder, fileName)
+        val action = prefs.getString(key, null)?.let(::JSONObject) ?: return
+        val baseline = action.optString("baseline")
+        val doc = notebookDocument(folder, fileName, false)
+        val original = if (baseline.isNotEmpty()) baseline else doc?.let {
+            context.contentResolver.openInputStream(it.uri)?.bufferedReader()?.use { reader -> reader.readText() }
+                ?: throw java.io.IOException("Cannot read ${it.name}")
+        }
+        if (original != null) {
+            val removed = action.optJSONArray("removed")
+            val keys = (0 until (removed?.length() ?: 0)).map { removed!!.getString(it) }.toSet()
+            val words = parseWordsFromNotebookOrHistoryJson(original).filterNot {
+                notebookRepository.normalizeHistoryKey(it.word, it.type) in keys
+            }
+            val json = if (original.trimStart().startsWith("{")) JSONObject(original) else JSONObject()
+            val entries = notebookRepository.serializeHistoryToJson(words)
+            json.put("words", entries).put("history", entries)
+            check(writeNotebookJsonToFolder(folder, fileName, json.toString()))
+        }
+        check(prefs.edit().remove(key).commit())
+    }
+
+    fun readNotebookWordsFromFolder(folder: BackupFolder, fileName: String): List<WordHistoryEntity>? {
+        applyPendingBackup(folder, fileName)
+        val doc = notebookDocument(folder, fileName, false) ?: return null
+        val text = context.contentResolver.openInputStream(doc.uri)?.bufferedReader()?.use { it.readText() }
+            ?: throw java.io.IOException("Cannot read ${doc.name}")
+        return parseWordsFromNotebookOrHistoryJson(text)
+    }
+
     fun writeNotebookJsonToFolder(folder: BackupFolder, fileName: String, jsonString: String): Boolean {
-        val cleanName = ExportSharingManager.stripNotebookPrefix(fileName).ifBlank { "Notizbuch" }
-        val prefixedFileName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = "Notizbuch")
-        val legacyFileName = "${ExportSharingManager.sanitizeFileName(cleanName, defaultName = "Notizbuch")}.json"
-
-        if (folder.uri.scheme == "file") {
-            return try {
-                val dir = java.io.File(folder.uri.path ?: return false)
-                if (!dir.exists()) dir.mkdirs()
-                if (!dir.canWrite()) return false
-
-                val notebooksSub = java.io.File(dir, ExportSharingManager.SUBFOLDER_NOTEBOOKS).apply { mkdirs() }
-                val exportsSub = java.io.File(dir, ExportSharingManager.SUBFOLDER_EXPORTS).apply { mkdirs() }
-                val sysBackupsSub = java.io.File(dir, ExportSharingManager.SUBFOLDER_SYSTEM_BACKUPS).apply { mkdirs() }
-                if (!exportsSub.exists()) exportsSub.mkdirs()
-
-                val targetFile = java.io.File(notebooksSub, prefixedFileName)
-                val tempFile = java.io.File(notebooksSub, ".tmp_${System.nanoTime()}.json")
-                tempFile.writeText(jsonString, Charsets.UTF_8)
-                tempFile.copyTo(targetFile, overwrite = true)
-                tempFile.delete()
-
-                // Migrate any legacy root copy into System_Backups/ and remove from root
-                val legacyRootFile = java.io.File(dir, legacyFileName)
-                if (legacyRootFile.exists() && legacyRootFile.isFile && targetFile.exists() && targetFile.length() > 0L) {
-                    try {
-                        legacyRootFile.copyTo(java.io.File(sysBackupsSub, legacyFileName), overwrite = true)
-                        legacyRootFile.delete()
-                    } catch (_: Exception) {}
+        return try {
+            val doc = notebookDocument(folder, fileName, true) ?: return false
+            if (doc.uri.scheme == "file") {
+                val atomic = android.util.AtomicFile(java.io.File(requireNotNull(doc.uri.path)))
+                val output = atomic.startWrite()
+                try {
+                    output.write(jsonString.toByteArray(Charsets.UTF_8))
+                    atomic.finishWrite(output)
+                } catch (failure: Exception) {
+                    atomic.failWrite(output)
+                    throw failure
                 }
-                val unprefixedInNotebooks = java.io.File(notebooksSub, legacyFileName)
-                if (!legacyFileName.equals(prefixedFileName, ignoreCase = true) &&
-                    unprefixedInNotebooks.exists() && targetFile.exists() && targetFile.length() > 0L
-                ) {
-                    try {
-                        unprefixedInNotebooks.copyTo(java.io.File(sysBackupsSub, legacyFileName), overwrite = true)
-                        unprefixedInNotebooks.delete()
-                    } catch (_: Exception) {}
-                }
-                true
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed writing file to ${folder.displayName}", e)
-                false
+            } else {
+                val output = context.contentResolver.openOutputStream(doc.uri, "wt") ?: return false
+                output.use { it.write(jsonString.toByteArray(Charsets.UTF_8)) }
             }
-        }
-
-        val docDir = getDocumentDir(context, folder.uri) ?: return false
-        if (!docDir.exists() || !docDir.canWrite()) return false
-
-        try {
-            if (docDir.findFile(ExportSharingManager.SUBFOLDER_EXPORTS) == null) {
-                docDir.createDirectory(ExportSharingManager.SUBFOLDER_EXPORTS)
-            }
-            if (docDir.findFile(ExportSharingManager.SUBFOLDER_SYSTEM_BACKUPS) == null) {
-                docDir.createDirectory(ExportSharingManager.SUBFOLDER_SYSTEM_BACKUPS)
-            }
-        } catch (_: Exception) {}
-
-        val notebooksSub = if (docDir.name?.equals(ExportSharingManager.SUBFOLDER_NOTEBOOKS, ignoreCase = true) == true) {
-            docDir
-        } else {
-            docDir.findFile(ExportSharingManager.SUBFOLDER_NOTEBOOKS)
-                ?: docDir.createDirectory(ExportSharingManager.SUBFOLDER_NOTEBOOKS)
-                ?: docDir
-        }
-
-        var targetDoc = notebooksSub.findFile(prefixedFileName)
-        if (targetDoc != null && !targetDoc.canWrite()) {
-            targetDoc.delete()
-            targetDoc = null
-        }
-        if (targetDoc == null) {
-            targetDoc = notebooksSub.createFile("application/json", prefixedFileName)
-        }
-        if (targetDoc == null) return false
-
-        val written = try {
-            context.contentResolver.openOutputStream(targetDoc.uri, "wt")?.use { os ->
-                os.write(jsonString.toByteArray(Charsets.UTF_8))
-                true
-            } ?: false
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed writing notebook JSON to ${folder.displayName}", e)
+            true
+        } catch (failure: Exception) {
+            Log.e(TAG, "Could not write ${folder.displayName}/$fileName", failure)
             false
         }
-
-        // Clean up legacy root file in SAF folder by archiving to System_Backups/
-        if (written && notebooksSub != docDir) {
-            try {
-                val legacyRootDoc = docDir.findFile(legacyFileName)
-                if (legacyRootDoc != null && legacyRootDoc.exists()) {
-                    val sysBackupDir = docDir.findFile(ExportSharingManager.SUBFOLDER_SYSTEM_BACKUPS)
-                        ?: docDir.createDirectory(ExportSharingManager.SUBFOLDER_SYSTEM_BACKUPS)
-                    if (sysBackupDir != null) {
-                        val content = context.contentResolver.openInputStream(legacyRootDoc.uri)?.bufferedReader()?.use { it.readText() }
-                        if (!content.isNullOrBlank()) {
-                            val archiveDoc = sysBackupDir.findFile(legacyFileName)
-                                ?: sysBackupDir.createFile("application/json", legacyFileName)
-                            if (archiveDoc != null) {
-                                context.contentResolver.openOutputStream(archiveDoc.uri, "wt")?.bufferedWriter()?.use { w ->
-                                    w.write(content)
-                                    w.flush()
-                                }
-                                if (archiveDoc.length() > 0L) {
-                                    legacyRootDoc.delete()
-                                }
-                            }
-                        } else {
-                            legacyRootDoc.delete()
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-
-        return written
     }
 
     /**
      * Loads the history for a notebook from the designated Primary storage location.
      * Returns null if no reachable primary storage is designated or the file is missing.
      */
+    fun commitPrimary(notebookId: String, items: List<WordHistoryEntity>) {
+        val primary = _backupFolders.value.firstOrNull { it.isPrimary } ?: return
+        val json = notebookRepository.buildNotebookJsonString(notebookId, items)
+        val fileName = ExportSharingManager.buildNotebookFileName(JSONObject(json).getString("notebook_name"))
+        check(writeNotebookJsonToFolder(primary, fileName, json)) { "Cannot save ${primary.displayName}/$fileName" }
+    }
+
     fun loadHistoryFromPrimary(notebookId: String): List<WordHistoryEntity>? {
         val folders = _backupFolders.value
         val primaryFolder = folders.find { it.isPrimary } ?: return null
-        if (!isFolderReachable(primaryFolder)) return null
+        check(isFolderReachable(primaryFolder)) { "Cannot access ${primaryFolder.displayName}" }
 
         val nb = notebookRepository.listAllNotebooks().find { it.id == notebookId } ?: return null
         val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
@@ -753,25 +658,17 @@ class NotebookBackupManager(
     fun syncEntryAdded(
         notebookId: String,
         item: WordHistoryEntity,
-        fullUpdatedItems: List<WordHistoryEntity>? = null
+        fullUpdatedItems: List<WordHistoryEntity>? = null,
+        editedTranslationKey: String? = null
     ) {
-        for (book in notebookRepository.listAllNotebooks()) {
-            if (book.id == notebookId) continue
-            val updated = notebookRepository.mergeItemsCumulatively(
-                notebookRepository.currentNotebookHistory(book.id), listOf(item)
-            )
-            if (notebookRepository.saveNotebookHistoryLocalOnly(book.id, updated)) {
-                notebookRepository.syncInternalBackupCumulatively(book.id, updated)
-                writeAddedEntry(book.id, item, updated)
-            }
-        }
-        writeAddedEntry(notebookId, item, fullUpdatedItems)
+        writeAddedEntry(notebookId, item, fullUpdatedItems, editedTranslationKey)
     }
 
     private fun writeAddedEntry(
         notebookId: String,
         item: WordHistoryEntity,
-        fullUpdatedItems: List<WordHistoryEntity>?
+        fullUpdatedItems: List<WordHistoryEntity>?,
+        editedTranslationKey: String?
     ) {
         val folders = _backupFolders.value
         if (folders.isEmpty()) return
@@ -783,6 +680,7 @@ class NotebookBackupManager(
 
         for (i in updatedFolders.indices) {
             val folder = updatedFolders[i]
+            if (folder.isPrimary) continue
             if (!isFolderReachable(folder)) {
                 if (folder.isReachable) {
                     updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
@@ -804,7 +702,7 @@ class NotebookBackupManager(
                     // Backup folder: cumulatively merge without losing older backup items and without duplicating
                     val existingBackupWords = readNotebookWordsFromFolder(folder, fileName).orEmpty()
                     val itemsToMerge = fullUpdatedItems ?: listOf(item)
-                    val mergedBackupWords = notebookRepository.mergeItemsCumulatively(existingBackupWords, itemsToMerge)
+                    val mergedBackupWords = notebookRepository.mergeItemsCumulatively(existingBackupWords, itemsToMerge, editedTranslationKey)
                     notebookRepository.buildNotebookJsonString(notebookId, mergedBackupWords)
                 }
 
@@ -853,6 +751,14 @@ class NotebookBackupManager(
 
         for (i in updatedFolders.indices) {
             val folder = updatedFolders[i]
+            if (folder.isPrimary) continue
+            if (word != null && type != null) {
+                val key = pendingKey(folder, fileName)
+                val action = prefs.getString(key, null)?.let(::JSONObject) ?: JSONObject()
+                val removed = action.optJSONArray("removed") ?: JSONArray()
+                removed.put(notebookRepository.normalizeHistoryKey(word, type))
+                check(prefs.edit().putString(key, action.put("removed", removed).toString()).commit())
+            }
             if (!isFolderReachable(folder)) {
                 if (folder.isReachable) {
                     updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
@@ -872,7 +778,7 @@ class NotebookBackupManager(
                     val existingWords = readNotebookWordsFromFolder(folder, fileName)?.toMutableList()
                     if (existingWords != null) {
                         existingWords.removeAll {
-                            it.id == itemId || (word != null && type != null &&
+                            ((word == null || type == null) && it.id == itemId) || (word != null && type != null &&
                                 it.word.trim().equals(word.trim(), ignoreCase = true) &&
                                 it.type.trim().equals(type.trim(), ignoreCase = true))
                         }
@@ -963,16 +869,13 @@ class NotebookBackupManager(
 
         for (i in updatedFolders.indices) {
             val folder = updatedFolders[i]
+            val json = notebookRepository.buildNotebookJsonString(notebookId, baselineItems)
+            val key = pendingKey(folder, fileName)
+            check(prefs.edit().putString(key, JSONObject().put("baseline", json).toString()).commit())
             if (!isFolderReachable(folder)) continue
             try {
-                val itemsToWrite = if (folder.isPrimary) {
-                    baselineItems
-                } else {
-                    val existingInBackup = readNotebookWordsFromFolder(folder, fileName).orEmpty()
-                    notebookRepository.mergeItemsCumulatively(existingInBackup, baselineItems)
-                }
-                val json = notebookRepository.buildNotebookJsonString(notebookId, itemsToWrite)
                 if (writeNotebookJsonToFolder(folder, fileName, json)) {
+                    check(prefs.edit().remove(key).commit())
                     updatedFolders[i] = folder.copy(
                         isReachable = true,
                         lastBackupTimestamp = System.currentTimeMillis(),
@@ -1019,6 +922,7 @@ class NotebookBackupManager(
 
         for (i in updatedFolders.indices) {
             val folder = updatedFolders[i]
+            if (folder.isPrimary) continue
             try {
                 val docDir = getDocumentDir(context, folder.uri)
                 if (docDir == null || !docDir.exists() || !docDir.canWrite()) {
@@ -1079,10 +983,10 @@ class NotebookBackupManager(
             var writtenCount = 0
             for (nb in allNotebooks) {
                 val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
-                val existingInFolder = readNotebookWordsFromFolder(folder, fileName).orEmpty()
+                val existingInFolder = readNotebookWordsFromFolder(folder, fileName)
                 val localPrimaryWords = notebookRepository.loadNotebookHistoryLocalOnly(nb.id)
                 val mergedWords = if (folder.isPrimary) {
-                    val merged = notebookRepository.mergeItemsCumulatively(existingInFolder, localPrimaryWords)
+                    val merged = existingInFolder ?: localPrimaryWords
                     if (merged != localPrimaryWords) {
                         notebookRepository.saveNotebookHistoryLocalOnly(nb.id, merged)
                     }
@@ -1090,7 +994,7 @@ class NotebookBackupManager(
                     merged
                 } else {
                     val currentPrimaryWords = notebookRepository.loadNotebookHistory(nb.id)
-                    notebookRepository.mergeItemsCumulatively(existingInFolder, currentPrimaryWords)
+                    notebookRepository.mergeItemsCumulatively(existingInFolder.orEmpty(), currentPrimaryWords)
                 }
 
                 val jsonString = notebookRepository.buildNotebookJsonString(nb.id, mergedWords)
@@ -1098,10 +1002,11 @@ class NotebookBackupManager(
                 if (success) writtenCount++
             }
 
+            val complete = writtenCount == allNotebooks.size
             updatedFolders[index] = folder.copy(
-                isReachable = true,
-                lastBackupTimestamp = System.currentTimeMillis(),
-                lastErrorMessage = null
+                isReachable = complete,
+                lastBackupTimestamp = if (complete) System.currentTimeMillis() else folder.lastBackupTimestamp,
+                lastErrorMessage = if (complete) null else "Schreibfehler"
             )
             saveFoldersToPrefs(updatedFolders)
         } catch (e: Exception) {
@@ -1115,13 +1020,8 @@ class NotebookBackupManager(
         val folders = _backupFolders.value
         val allNotebooks = notebookRepository.listAllNotebooks()
         if (replay) {
-            val entries = allNotebooks.flatMap { notebookRepository.currentNotebookHistory(it.id) }
-                .sortedByDescending { it.timestamp }
-                .distinctBy { notebookRepository.normalizeHistoryKey(it.word, it.type) }
             for (book in allNotebooks) {
-                val updated = notebookRepository.mergeItemsCumulatively(notebookRepository.currentNotebookHistory(book.id), entries)
-                check(notebookRepository.saveNotebookHistoryLocalOnly(book.id, updated))
-                notebookRepository.syncInternalBackupCumulatively(book.id, updated)
+                notebookRepository.syncInternalBackupCumulatively(book.id, notebookRepository.currentNotebookHistory(book.id))
             }
         }
         var totalWritten = 0
@@ -1194,8 +1094,7 @@ class NotebookBackupManager(
         }
 
         val nonPrimaryFolders = _backupFolders.value.filter { !it.isPrimary }
-        val externalBackupFolders = nonPrimaryFolders.ifEmpty { _backupFolders.value }
-        for (folder in externalBackupFolders) {
+        for (folder in nonPrimaryFolders) {
             if (!isFolderReachable(folder)) continue
             try {
                 val folderEntries = scanExternalBackupFolder(folder)
@@ -1337,10 +1236,8 @@ class NotebookBackupManager(
      */
     suspend fun readBackupNotebookSnapshot(entry: BackupNotebookEntry): Pair<List<WordHistoryEntity>, NotebookSettings?> =
         withContext(Dispatchers.IO) {
-            if (entry.sourceType == BackupNotebookSourceType.SYSTEM_BACKUP) {
-                return@withContext notebookRepository.readSystemBackupSnapshot(entry.fileName)
-            }
-            val raw = readBackupNotebookRawJson(entry) ?: return@withContext emptyList<WordHistoryEntity>() to null
+            val raw = requireNotNull(readBackupNotebookRawJson(entry)) { "Cannot read ${entry.fileName}" }
+            parseWordsFromNotebookOrHistoryJson(raw)
             notebookRepository.parseBackupSnapshotContent(raw, entry.fileName)
         }
 
@@ -1369,19 +1266,10 @@ class NotebookBackupManager(
             val folder = _backupFolders.value.find { it.uriString == folderUri }
                 ?: BackupFolder(uriString = folderUri, displayName = entry.sourceLabel)
             try {
-                if (folder.uri.scheme == "file") {
-                    val dir = java.io.File(folder.uri.path ?: return@withContext null)
-                    val nbSub = java.io.File(dir, ExportSharingManager.SUBFOLDER_NOTEBOOKS)
-                    val targetFile = listOf(
-                        java.io.File(nbSub, entry.fileName),
-                        java.io.File(dir, entry.fileName)
-                    ).firstOrNull { it.exists() && it.isFile && it.canRead() }
-                    targetFile?.readText(Charsets.UTF_8)
-                } else {
-                    val docDir = getDocumentDir(context, folder.uri) ?: return@withContext null
-                    val nbSub = docDir.findFile(ExportSharingManager.SUBFOLDER_NOTEBOOKS)
-                    val targetDoc = nbSub?.findFile(entry.fileName) ?: docDir.findFile(entry.fileName) ?: return@withContext null
-                    context.contentResolver.openInputStream(targetDoc.uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                synchronized(notebookRepository) {
+                    applyPendingBackup(folder, entry.fileName)
+                    val doc = notebookDocument(folder, entry.fileName, false) ?: return@synchronized null
+                    context.contentResolver.openInputStream(doc.uri)?.bufferedReader()?.use { it.readText() }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed reading backup notebook raw JSON for ${entry.displayName}: ${e.message}")

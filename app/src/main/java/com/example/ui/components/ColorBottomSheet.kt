@@ -402,8 +402,8 @@ fun ColorBottomSheet(
                 ) {
                     AutoSizingText(
                         text = strings.cancel,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = textPrimary
                     )
@@ -433,8 +433,8 @@ fun ColorBottomSheet(
                 ) {
                     AutoSizingText(
                         text = strings.confirm,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = applyContent
                     )

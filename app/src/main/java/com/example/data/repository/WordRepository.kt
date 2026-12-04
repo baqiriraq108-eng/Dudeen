@@ -25,6 +25,8 @@ import com.example.data.GenerationErrorState
 import com.example.data.remote.GeminiDeclensionService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
@@ -62,16 +64,27 @@ class WordRepository @JvmOverloads constructor(
     val searchHistory: Flow<List<WordHistoryEntity>> = historyDao.getAllHistory()
         .catch { emit(emptyList()) }
 
-    val recentSearchQueries: Flow<List<SearchQueryEntity>> =
-        searchQueryDao?.getAllRecentQueries() ?: flowOf(emptyList())
+    private fun queryPrefix(id: String) = "${id.length}:$id:"
+    private fun queryType(type: String) = notebookRepository?.let { queryPrefix(it.getActiveNotebookId()) + type } ?: type
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val recentSearchQueries: Flow<List<SearchQueryEntity>> by lazy {
+        notebookRepository?.activeIdChanges?.flatMapLatest { id ->
+            val prefix = queryPrefix(id)
+            searchQueryDao?.recentForNotebook(prefix)?.map { rows ->
+                rows.map { it.copy(grammarType = it.grammarType.removePrefix(prefix)) }
+            } ?: flowOf(emptyList())
+        } ?: searchQueryDao?.getAllRecentQueries() ?: flowOf(emptyList())
+    }
 
     fun getRecentQueriesByType(type: com.example.data.model.GrammarType): Flow<List<SearchQueryEntity>> =
-        searchQueryDao?.getRecentQueriesByType(type.displayName) ?: flowOf(emptyList())
+        recentSearchQueries.map { rows -> rows.filter { it.grammarType == type.displayName } }
 
     suspend fun recordSearchQuery(query: String, type: com.example.data.model.GrammarType) {
         val trimmed = query.trim()
         if (trimmed.isBlank() || searchQueryDao == null) return
-        val existing = searchQueryDao.findQuery(trimmed, type.displayName)
+        val scopedType = queryType(type.displayName)
+        val existing = searchQueryDao.findQuery(trimmed, scopedType)
         if (existing != null) {
             searchQueryDao.insertOrUpdate(
                 existing.copy(
@@ -83,7 +96,7 @@ class WordRepository @JvmOverloads constructor(
             searchQueryDao.insertOrUpdate(
                 SearchQueryEntity(
                     query = trimmed,
-                    grammarType = type.displayName,
+                    grammarType = scopedType,
                     timestamp = System.currentTimeMillis(),
                     lookupCount = 1
                 )
@@ -96,7 +109,8 @@ class WordRepository @JvmOverloads constructor(
     }
 
     suspend fun clearAllSearchQueries() {
-        searchQueryDao?.clearAllQueries()
+        if (notebookRepository != null) searchQueryDao?.clearNotebook(queryPrefix(notebookRepository.getActiveNotebookId()))
+        else searchQueryDao?.clearAllQueries()
     }
 
     fun getHistoryByType(type: com.example.data.model.GrammarType): Flow<List<WordHistoryEntity>> =
@@ -520,11 +534,6 @@ class WordRepository @JvmOverloads constructor(
         val trimmedQuery = query.trim()
         if (trimmedQuery.isBlank()) return null
 
-        val directMatch = runCatching {
-            historyDao.findByWordAndType(trimmedQuery, type.displayName)
-        }.getOrNull()
-        if (directMatch != null) return directMatch
-
         val normalizedQuerySpaces = trimmedQuery.replace(multiSpaceRegex, " ")
         val strippedQuery = if (type == com.example.data.model.GrammarType.NOMEN) {
             stripLeadingGermanArticle(normalizedQuerySpaces)
@@ -532,15 +541,7 @@ class WordRepository @JvmOverloads constructor(
             normalizedQuerySpaces
         }
 
-        if (strippedQuery != trimmedQuery && strippedQuery.isNotBlank()) {
-            val strippedMatch = runCatching {
-                historyDao.findByWordAndType(strippedQuery, type.displayName)
-            }.getOrNull()
-            if (strippedMatch != null) return strippedMatch
-        }
-
-        val candidates = runCatching { historyDao.getAllHistoryList() }.getOrElse { emptyList() }
-            .ifEmpty { notebookRepository?.loadActiveHistory().orEmpty() }
+        val candidates = notebookRepository?.loadActiveHistory() ?: historyDao.getAllHistoryList()
 
         return candidates.firstOrNull { item ->
             val sameType = item.type.trim().equals(type.displayName, ignoreCase = true) ||
@@ -581,24 +582,6 @@ class WordRepository @JvmOverloads constructor(
         val startingNotebookId = notebookRepository?.getActiveNotebookId()
         val cacheKey = buildCacheKey("${startingNotebookId.orEmpty()}_$trimmedInput", type, translationLang)
 
-        // 1. Check fast in-memory cache first (<1ms)
-        memoryGrammarCache[cacheKey]?.let { cachedResult ->
-            val existingEntity = historyMutex.withLock {
-                findExistingInActivePrimaryLocked(cachedResult.word.ifBlank { trimmedInput }, type)
-                    ?: findExistingInActivePrimaryLocked(trimmedInput, type)
-            }
-            if (existingEntity != null) {
-                historyMutex.withLock {
-                    if (startingNotebookId == null || notebookRepository?.getActiveNotebookId() == startingNotebookId) {
-                        saveNotebookResult(startingNotebookId, existingEntity)
-                        runCatching { recordSearchQuery(existingEntity.word, type) }
-                    }
-                }
-                val modelId = apiKeyManager.getSelectedModel(apiKeyManager.getSelectedProvider())
-                return@withContext GrammarSearchOutcome(cachedResult, modelId, modelId, null)
-            }
-        }
-
         // 2. Check active Primary record (Room / active notebook) for an existing analyzed entry
         val localExisting = historyMutex.withLock {
             findExistingInActivePrimaryLocked(trimmedInput, type)
@@ -619,7 +602,7 @@ class WordRepository @JvmOverloads constructor(
                     memoryGrammarCache[buildCacheKey("${startingNotebookId.orEmpty()}_${localExisting.word}", type, translationLang)] = parsedLocal
                     historyMutex.withLock {
                         if (startingNotebookId == null || notebookRepository?.getActiveNotebookId() == startingNotebookId) {
-                            saveNotebookResult(startingNotebookId, localExisting)
+                            if (notebookRepository != null) historyDao.replaceAllHistory(notebookRepository.loadActiveHistory())
                             runCatching { recordSearchQuery(localExisting.word, type) }
                         }
                     }
@@ -879,7 +862,7 @@ class WordRepository @JvmOverloads constructor(
                     var preservedManualTranslation = notebookRepository?.loadSystemBackupHistory()
                         ?.find { it.word.equals(cleanResultWord, ignoreCase = true) && it.type.equals(type.displayName, ignoreCase = true) }
                         ?.manualTranslation.orEmpty()
-                    if (preservedManualTranslation.isBlank()) {
+                    if (notebookRepository == null && preservedManualTranslation.isBlank()) {
                         preservedManualTranslation = externalHistoryStorage?.loadHistory()
                             ?.find { it.word.equals(cleanResultWord, ignoreCase = true) && it.type.equals(type.displayName, ignoreCase = true) }
                             ?.manualTranslation.orEmpty()
@@ -890,10 +873,13 @@ class WordRepository @JvmOverloads constructor(
                         entity
                     }
 
-                    val insertedId = historyDao.insert(entityToSave)
-                    val savedEntity = entityToSave.copy(id = insertedId)
-                    saveNotebookResult(startingNotebookId, savedEntity)
-                    externalHistoryStorage?.appendIfAbsent(savedEntity)
+                    if (notebookRepository != null) {
+                        saveNotebookResult(startingNotebookId, entityToSave)
+                        historyDao.replaceAllHistory(notebookRepository.loadActiveHistory())
+                    } else {
+                        val insertedId = historyDao.insert(entityToSave)
+                        externalHistoryStorage?.appendIfAbsent(entityToSave.copy(id = insertedId))
+                    }
                     runCatching { recordSearchQuery(cleanResultWord, type) }
                 }
             } else {
@@ -954,26 +940,9 @@ class WordRepository @JvmOverloads constructor(
                     }
                 }
 
-                if (notebookItems.isEmpty() && roomItems.isNotEmpty()) {
-                    notebookRepository.saveActiveHistory(roomItems)
-                    externalHistoryStorage?.mergeHistoryCumulatively(roomItems)
-                    withContext(Dispatchers.Default) {
-                        com.example.ui.components.HistoryQuickDetailsCache.prewarm(roomItems)
-                    }
-                } else if (notebookItems.isNotEmpty()) {
-                    val merged = mergeHistoryLists(notebookItems, roomItems)
-                    if (!areHistoryListsSynced(roomItems, merged)) {
-                        runCatching { historyDao.replaceAllHistory(merged) }
-                    }
-                    if (!areHistoryListsSynced(notebookItems, merged)) {
-                        notebookRepository.saveActiveHistory(merged)
-                    } else {
-                        notebookRepository.syncInternalBackupCumulatively(notebookRepository.getActiveNotebookId(), merged)
-                    }
-                    externalHistoryStorage?.mergeHistoryCumulatively(merged)
-                    withContext(Dispatchers.Default) {
-                        com.example.ui.components.HistoryQuickDetailsCache.prewarm(merged)
-                    }
+                if (rawRoomItems != notebookItems) historyDao.replaceAllHistory(notebookItems)
+                withContext(Dispatchers.Default) {
+                    com.example.ui.components.HistoryQuickDetailsCache.prewarm(notebookItems)
                 }
                 return@withLock
             }
@@ -1071,7 +1040,7 @@ class WordRepository @JvmOverloads constructor(
     suspend fun reloadRoomWithItems(items: List<WordHistoryEntity>) = withContext(Dispatchers.IO) {
         historyMutex.withLock {
             memoryGrammarCache.clear()
-            runCatching { historyDao.replaceAllHistory(items) }
+            historyDao.replaceAllHistory(notebookRepository?.loadActiveHistory() ?: items)
         }
         withContext(Dispatchers.Default) {
             com.example.ui.components.HistoryQuickDetailsCache.prewarm(items)
@@ -1106,6 +1075,13 @@ class WordRepository @JvmOverloads constructor(
         historyMutex.withLock {
             val entity = runCatching { historyDao.findById(id) }.getOrNull()
                 ?: notebookRepository?.loadActiveHistory()?.find { it.id == id }
+            if (notebookRepository != null) {
+                if (entity != null) {
+                    check(notebookRepository.deleteItemInActiveHistory(id, entity.word, entity.type))
+                    historyDao.replaceAllHistory(notebookRepository.loadActiveHistory())
+                }
+                return@withLock
+            }
             if (entity != null) {
                 val segment = "_${entity.word.trim().lowercase()}|${entity.type.trim().lowercase()}|"
                 val prefix = "${entity.word.trim().lowercase()}|${entity.type.trim().lowercase()}|"
@@ -1113,7 +1089,7 @@ class WordRepository @JvmOverloads constructor(
                 runCatching { historyDao.deleteByWordAndType(entity.word, entity.type) }
             }
             runCatching { historyDao.deleteById(id) }
-            externalHistoryStorage?.deleteItem(id, entity?.word, entity?.type)
+            if (notebookRepository == null) externalHistoryStorage?.deleteItem(id, entity?.word, entity?.type)
             notebookRepository?.deleteItemInActiveHistory(id, entity?.word, entity?.type)
         }
     }
@@ -1126,10 +1102,12 @@ class WordRepository @JvmOverloads constructor(
     suspend fun clearAllHistory() = withContext(Dispatchers.IO) {
         historyMutex.withLock {
             memoryGrammarCache.clear()
-            runCatching { historyDao.clearAll() }
             if (notebookRepository != null) {
-                notebookRepository.clearActiveHistory()
+                check(notebookRepository.clearActiveHistory())
+                clearAllSearchQueries()
+                historyDao.clearAll()
             } else {
+                historyDao.clearAll()
                 externalHistoryStorage?.clearHistory()
             }
         }
@@ -1198,7 +1176,7 @@ class WordRepository @JvmOverloads constructor(
             runCatching { historyDao.replaceAllHistory(list) }
 
             // Cumulatively merge into external backup storage without losing older backup items
-            storage.mergeHistoryCumulatively(list)
+            if (notebookRepository == null) storage.mergeHistoryCumulatively(list)
             list
         }
 
@@ -1327,8 +1305,8 @@ class WordRepository @JvmOverloads constructor(
 
             if (updated != null) {
                 val finalEntity = updated.copy(manualTranslation = cleanManual)
-                externalHistoryStorage?.appendOrUpdateItem(finalEntity)
-                notebookRepository?.appendOrUpdateItemInActiveHistory(finalEntity)
+                if (notebookRepository == null) externalHistoryStorage?.appendOrUpdateItem(finalEntity)
+                notebookRepository?.appendOrUpdateItemInActiveHistory(finalEntity, translationEdited = true)
             }
         }
     }

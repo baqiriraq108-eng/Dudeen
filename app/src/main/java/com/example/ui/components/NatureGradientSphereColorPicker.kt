@@ -1498,8 +1498,8 @@ fun NatureGradientSphereColorPicker(
                         ) {
                             AutoSizingText(
                                 text = strings.cancel,
-                                maxFontSize = 13.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = textDark
                             )
@@ -1527,8 +1527,8 @@ fun NatureGradientSphereColorPicker(
                         ) {
                             AutoSizingText(
                                 text = strings.confirm,
-                                maxFontSize = 13.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
@@ -1619,8 +1619,8 @@ fun NatureGradientSphereColorPicker(
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = textDark,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1643,8 +1643,8 @@ fun NatureGradientSphereColorPicker(
                     ) {
                         AutoSizingText(
                             text = strings.confirm,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onError,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -2466,8 +2466,8 @@ private fun SavedColorsManagementDialog(
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = textDark,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -2486,8 +2486,8 @@ private fun SavedColorsManagementDialog(
                     ) {
                         AutoSizingText(
                             text = strings.confirm,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onPrimary,
                             fontWeight = FontWeight.SemiBold
                         )

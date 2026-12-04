@@ -1,5 +1,11 @@
 package com.example
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -34,6 +40,45 @@ class SearchCategoriesCapsuleTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun aiToolbarButtonOpensGeminiSettingsWithDamagedCache() =
+        openAiSettings("gemini", "cached_gemini_catalog_envelope_v3")
+
+    @Test
+    fun aiToolbarButtonOpensRouterSettingsWithDamagedCache() =
+        openAiSettings("openrouter", "cached_openrouter_models_v2_json")
+
+    private fun openAiSettings(provider: String, cacheKey: String) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MainViewModel(app)
+        composeTestRule.setContent { MyApplicationTheme { MainScreen(viewModel = vm) } }
+        composeTestRule.waitForIdle()
+        app.getSharedPreferences("api_key_preferences", 0).edit()
+            .putString("selected_model_provider", provider)
+            .putInt(cacheKey, 0).commit()
+        composeTestRule.onNodeWithTag("active_model_pill").performClick()
+        composeTestRule.onNodeWithTag("api_key_dialog").assertIsDisplayed()
+        assertEquals(provider, vm.uiState.value.selectedProvider.id)
+    }
+
+    @Test
+    fun overflowingRailKeepsItsFrameWhenScrolled() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Box(Modifier.width(200.dp)) {
+                    com.example.ui.components.LabeledCapsules(
+                        listOf("Expressions", "Adjectives", "Sentences", "Conjugations"), 0, {},
+                        Modifier.testTag("frame"), iconAndGap = 80.dp, tag = { "cell_$it" }
+                    ) { i, _ -> com.example.ui.components.CapsuleLabel("Label $i") }
+                }
+            }
+        }
+        val frame = composeTestRule.onNodeWithTag("frame")
+        val bounds = frame.getBoundsInRoot()
+        composeTestRule.onNodeWithTag("cell_3").performScrollTo().assertIsDisplayed()
+        assertEquals(bounds, frame.getBoundsInRoot())
+    }
 
     @Test
     fun germanSortHeaderOmitsTheAllCategoryBadge() {

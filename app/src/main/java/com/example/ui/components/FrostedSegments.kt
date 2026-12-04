@@ -20,6 +20,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -32,6 +34,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.rememberTextMeasurer
 import kotlin.math.roundToInt
+
+@Composable
+private fun Modifier.railFrame(): Modifier {
+    val colors = MaterialTheme.colorScheme
+    return clip(CircleShape)
+        .background(Brush.verticalGradient(listOf(colors.surfaceContainerHigh, colors.surfaceContainerLow)))
+        .border(1.dp, lerp(colors.surfaceContainerLow, colors.scrim,
+            if (colors.surfaceContainerLow.luminance() < 0.35f) 0.42f else 0.48f), CircleShape)
+        .padding(4.dp)
+}
 
 /** Matte rail, tonal selection and restrained settling motion shared by fixed tab groups. */
 @Composable
@@ -52,10 +64,8 @@ internal fun FrostedSegments(
         label = "Tab position"
     )
     BoxWithConstraints(
-        modifier.fillMaxWidth().clip(CircleShape)
-            .background(Brush.verticalGradient(listOf(colors.surfaceContainerHigh, colors.surfaceContainerLow)))
-            .border(1.dp, colors.outlineVariant.copy(alpha = 0.65f), CircleShape)
-            .padding(4.dp)
+        modifier.fillMaxWidth()
+            .then(if (scrollableRail) Modifier else Modifier.railFrame())
             .pointerInput(count, selected, rtl, scrollableRail) {
                 if (scrollableRail) return@pointerInput
                 fun slot(x: Float): Float {
@@ -150,8 +160,12 @@ internal fun LabeledCapsules(labels: List<String>, selected: Int, onSelect: (Int
             val target = with(density) { (4.dp + slot * (selected + 0.5f) - viewport / 2).roundToPx() }
             scroll.animateScrollTo(target.coerceIn(0, scroll.maxValue))
         }
-        Box(Modifier.clip(CircleShape).horizontalScroll(scroll)) {
-            FrostedSegments(labels.size, selected, onSelect, Modifier.width(rail), tag, rail > viewport, content)
+        if (rail > viewport) {
+            Box(Modifier.fillMaxWidth().railFrame().clip(CircleShape).horizontalScroll(scroll)) {
+                FrostedSegments(labels.size, selected, onSelect, Modifier.width(rail - 8.dp), tag, true, content)
+            }
+        } else {
+            FrostedSegments(labels.size, selected, onSelect, tag = tag, content = content)
         }
     }
 }

@@ -430,6 +430,7 @@ class MainViewModel @JvmOverloads constructor(
             try {
                 repository.syncHistoryOnStartup()
             } catch (e: Throwable) {
+                _uiState.update { it.copy(errorMessage = e.localizedMessage) }
                 Log.e("MainViewModel", "Failed to sync history on startup", e)
             }
         }
@@ -574,7 +575,7 @@ class MainViewModel @JvmOverloads constructor(
                 it.copy(
                     isApiKeyDialogOpen = true,
                     generationErrorState = genError,
-                    errorMessage = strings.generationErrorMessage(genError)
+                    errorMessage = strings.apiKeyRequiredTitle(it.selectedProvider)
                 )
             }
             return
@@ -739,7 +740,7 @@ class MainViewModel @JvmOverloads constructor(
                         defaultModel = preservedDefault,
                         isDefaultModelUnavailable = defaultMissing,
                         generationErrorState = e.errorState,
-                        errorMessage = currentStrings.generationErrorMessage(e.errorState)
+                        errorMessage = currentStrings.generationErrorMessage(e.errorState, current.selectedProvider)
                     )
                 }
             } catch (e: SocketTimeoutException) {
@@ -748,7 +749,7 @@ class MainViewModel @JvmOverloads constructor(
                     current.copy(
                         isSearching = false,
                         generationErrorState = err,
-                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err)
+                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err, current.selectedProvider)
                     )
                 }
             } catch (e: IOException) {
@@ -757,7 +758,7 @@ class MainViewModel @JvmOverloads constructor(
                     current.copy(
                         isSearching = false,
                         generationErrorState = err,
-                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err)
+                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err, current.selectedProvider)
                     )
                 }
             } catch (e: Exception) {
@@ -766,7 +767,7 @@ class MainViewModel @JvmOverloads constructor(
                     current.copy(
                         isSearching = false,
                         generationErrorState = err,
-                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err)
+                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err, current.selectedProvider)
                     )
                 }
             } finally {
@@ -865,13 +866,23 @@ class MainViewModel @JvmOverloads constructor(
 
     fun onDeleteHistoryItem(id: Long) {
         viewModelScope.launch {
-            repository.deleteHistoryItem(id)
+            try {
+                repository.deleteHistoryItem(id)
+                refreshBackupNotebooks()
+            } catch (error: Exception) {
+                _uiState.update { it.copy(errorMessage = error.localizedMessage) }
+            }
         }
     }
 
     fun onClearHistory() {
         viewModelScope.launch {
-            repository.clearAllHistory()
+            try {
+                repository.clearAllHistory()
+                refreshBackupNotebooks()
+            } catch (error: Exception) {
+                _uiState.update { it.copy(errorMessage = error.localizedMessage) }
+            }
         }
     }
 
@@ -967,6 +978,8 @@ class MainViewModel @JvmOverloads constructor(
                 isDefaultModelUnavailable = isDefaultMissing,
                 availableModels = models,
                 testKeyResult = null,
+                errorMessage = null,
+                generationErrorState = null,
                 catalogUiState = initialSync?.catalogState,
                 showSaveUnsavedKeyHint = false,
                 refreshModelsStatus = initialSync?.catalogState?.let { strings.catalogStatusMessage(it, clock.nowMillis()) },
@@ -1087,6 +1100,13 @@ class MainViewModel @JvmOverloads constructor(
                         current.copy(availableModels = models, selectedModel = selected,
                             refreshModelsStatus = strings.catalogStatusMessage(CatalogUiState.Fresh(models.size, clock.nowMillis())))
                     }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { current ->
+                    current.copy(refreshModelsStatus = AppStrings.get(current.appLanguage)
+                        .catalogStatusMessage(CatalogUiState.ServerError()))
                 }
             } finally {
                 if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == true)
@@ -1221,6 +1241,16 @@ class MainViewModel @JvmOverloads constructor(
                         totalDailyQuota = total
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (requestSeq == latestGeminiRefreshSeq) {
+                    val state = CatalogUiState.ServerError()
+                    _uiState.update { current ->
+                        current.copy(catalogUiState = state, refreshModelsStatus =
+                            AppStrings.get(current.appLanguage).catalogStatusMessage(state))
+                    }
+                }
             } finally {
                 if (requestSeq == latestGeminiRefreshSeq) {
                     geminiRefreshInFlightKeyFp = null
@@ -1267,7 +1297,7 @@ class MainViewModel @JvmOverloads constructor(
         if (keyToTest.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    testKeyResult = Pair(false, "Bitte ${provider.displayName}-Key eingeben")
+                    testKeyResult = Pair(false, AppStrings.get(it.appLanguage).apiKeyRequiredTitle(provider))
                 )
             }
             return
@@ -1810,11 +1840,12 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         val clean = manualTranslation.trim()
-        if (targetWord == null || targetWord.equals(word, ignoreCase = true)) {
+        val displayedEntry = currResult?.takeIf { it.word.equals(word, ignoreCase = true) && it.type.displayName == type }
+        if (targetWord == null || displayedEntry != null) {
             _uiState.value = _uiState.value.copy(currentManualTranslation = clean)
         }
         viewModelScope.launch {
-            repository.updateManualTranslation(word, clean, type, currResult)
+            repository.updateManualTranslation(word, clean, type, displayedEntry)
         }
     }
 
@@ -1894,13 +1925,13 @@ class MainViewModel @JvmOverloads constructor(
 
     private suspend fun activateNotebookInternal(notebookId: String, closeCreateDialog: Boolean = false) {
         repository.clearSessionModelOverride()
+        val historyItems = notebookRepository.loadNotebookHistory(notebookId)
         notebookRepository.setActiveNotebookId(notebookId)
         val updatedAll = notebookRepository.listAllNotebooks()
         val newActive = notebookRepository.getActiveNotebook()
         val settings = newActive.settings
 
         // Hydrate Room with the selected notebook's history
-        val historyItems = notebookRepository.loadNotebookHistory(newActive.id)
         repository.reloadRoomWithItems(historyItems)
 
         // Update TTS speed rate
@@ -1978,6 +2009,7 @@ class MainViewModel @JvmOverloads constructor(
             try {
                 activateNotebookInternal(notebookId)
             } catch (e: Throwable) {
+                _uiState.update { it.copy(errorMessage = e.localizedMessage) }
                 Log.e("MainViewModel", "Error selecting notebook $notebookId", e)
             }
         }
