@@ -25,8 +25,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Bookmark
@@ -77,18 +79,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.notebook.BackupNotebookEntry
 import com.example.data.notebook.BackupNotebookSourceType
 import com.example.data.notebook.Notebook
+import com.example.data.notebook.NotebookOrigin
+import com.example.data.notebook.NotebookRepository
+import com.example.data.notebook.NotebookSettings
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.AppThemePackage
 
@@ -146,7 +156,7 @@ fun NotebookSwitcher(
                     )
 
                     Text(
-                        text = activeNotebook?.name?.takeIf { it.isNotBlank() } ?: "",
+                        text = activeNotebook?.name?.takeIf { it.isNotBlank() } ?: NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = palette.onSurface,
@@ -157,76 +167,46 @@ fun NotebookSwitcher(
                 }
             }
 
-            val duplicateSuffix = remember { Regex("""(?:\s*_\d+|\s*\(\d+\))+$""") }
-
-            val orderedPrimaryNotebooks = remember(allNotebooks, activeNotebook?.id) {
+            val orderedPrimaryNotebooks = remember(allNotebooks, activeNotebook) {
                 val activeId = activeNotebook?.id
-                val rawNamesLower = allNotebooks.map {
-                    com.example.util.ExportSharingManager.stripNotebookPrefix(it.name).trim().lowercase(java.util.Locale.ROOT)
-                }.toSet()
-                allNotebooks
-                    .map { nb ->
-                        val strippedPrefix = com.example.util.ExportSharingManager.stripNotebookPrefix(nb.name).trim()
-                        val withoutSuffix = strippedPrefix.replace(duplicateSuffix, "").trim()
-                        val cleanName = if (
-                            withoutSuffix != strippedPrefix &&
-                            withoutSuffix.isNotBlank() &&
-                            rawNamesLower.contains(withoutSuffix.lowercase(java.util.Locale.ROOT))
-                        ) {
-                            withoutSuffix
-                        } else {
-                            strippedPrefix.ifBlank { nb.name }
-                        }
-                        if (cleanName != nb.name) nb.copy(name = cleanName) else nb
-                    }
-                    .groupBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
-                    .values
-                    .mapNotNull { candidates ->
-                        if (candidates.size == 1) candidates.first()
-                        else candidates.maxByOrNull { nb ->
-                            val activeScore = if (nb.id == activeId) 1_000_000_000L else 0L
-                            val unsuffixedScore = if (!duplicateSuffix.containsMatchIn(nb.id)) 50_000_000L else 0L
-                            activeScore + unsuffixedScore + nb.wordCount.toLong() * 1000L + (nb.lastModified / 1000L)
-                        }
-                    }
-                    .sortedWith(
-                        compareByDescending<Notebook> { it.id == activeId }
-                            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
+                if (allNotebooks.isEmpty()) {
+                    val placeholder = activeNotebook?.takeIf { it.isPlaceholder } ?: Notebook(
+                        id = NotebookRepository.PLACEHOLDER_NOTEBOOK_ID,
+                        name = NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME,
+                        lastModified = 0L,
+                        wordCount = 0,
+                        settings = NotebookSettings(
+                            notebookName = NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME,
+                            origin = NotebookOrigin.APP_PLACEHOLDER
+                        ),
+                        isPlaceholder = true,
+                        origin = NotebookOrigin.APP_PLACEHOLDER
                     )
+                    listOf(placeholder)
+                } else {
+                    allNotebooks
+                        .sortedWith(
+                            compareByDescending<Notebook> { it.id == activeId }
+                                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
+                        )
+                }
             }
 
             // Strictly only notebooks from user-selected device backup folders (excluding SYSTEM_BACKUP)
             val externalFolderBackups = remember(backupNotebooks, activeNotebook?.id) {
                 val activeId = activeNotebook?.id ?: ""
-                val rawItems = backupNotebooks
+                backupNotebooks
                     .filter { it.sourceType == BackupNotebookSourceType.EXTERNAL_FOLDER }
-                val rawNamesLower = rawItems.map {
-                    com.example.util.ExportSharingManager.stripNotebookPrefix(it.displayName).trim().lowercase(java.util.Locale.ROOT)
-                }.toSet()
-                rawItems
-                    .map { entry ->
-                        val strippedPrefix = com.example.util.ExportSharingManager.stripNotebookPrefix(entry.displayName).trim()
-                        val withoutSuffix = strippedPrefix.replace(duplicateSuffix, "").trim()
-                        val cleanName = if (
-                            withoutSuffix != strippedPrefix &&
-                            withoutSuffix.isNotBlank() &&
-                            rawNamesLower.contains(withoutSuffix.lowercase(java.util.Locale.ROOT))
-                        ) {
-                            withoutSuffix
-                        } else {
-                            strippedPrefix.ifBlank { entry.displayName }
-                        }
-                        if (cleanName != entry.displayName) entry.copy(displayName = cleanName) else entry
+                    .groupBy { entry ->
+                        entry.notebookId.takeIf { it.isNotBlank() }?.let { "id:$it" } ?: "key:${entry.uniqueKey}"
                     }
-                    .groupBy { it.displayName.trim().lowercase(java.util.Locale.ROOT) }
                     .values
                     .mapNotNull { candidates ->
                         candidates.maxByOrNull { it.wordCount.toLong() * 1000L + (it.lastModified / 1000L) }
                     }
                     .sortedWith(
                         compareByDescending<BackupNotebookEntry> {
-                            it.notebookId.equals(activeId, ignoreCase = true) ||
-                                it.displayName.equals(activeId, ignoreCase = true)
+                            it.notebookId.equals(activeId, ignoreCase = true)
                         }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.displayName.trim() }
                     )
             }
@@ -405,7 +385,9 @@ fun NotebookSwitcher(
                                             },
                                             onClick = {
                                                 expanded = false
-                                                onSelectNotebook(notebook.id)
+                                                if (!notebook.isPlaceholder) {
+                                                    onSelectNotebook(notebook.id)
+                                                }
                                             }
                                         )
                                     }
@@ -621,29 +603,12 @@ fun CreateNotebookDialog(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    OutlinedTextField(
-                        shape = ControlMetrics.shape,
+                    NotebookNameInputField(
                         value = notebookName,
                         onValueChange = { notebookName = it },
-                        label = {
-                            Text(
-                                text = strings.notebookNameFieldLabel,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        singleLine = true,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_notebook_name_input"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = palette.primary,
-                            unfocusedBorderColor = palette.cardBorder,
-                            focusedLabelColor = palette.primary,
-                            cursorColor = palette.primary
-                        )
+                        label = strings.notebookNameFieldLabel,
+                        palette = palette,
+                        inputTestTag = "create_notebook_name_input"
                     )
 
                     // Theme Color Options
@@ -753,8 +718,10 @@ fun CreateNotebookDialog(
                     confirmLabel = strings.confirm,
                     onCancel = onDismiss,
                     onConfirm = {
-                        val name = notebookName.trim().ifBlank { "Neues Notizbuch" }
-                        onCreate(name, selectedThemeId, selectedThemeMode)
+                        val name = notebookName.trim()
+                        if (name.isNotBlank()) {
+                            onCreate(name, selectedThemeId, selectedThemeMode)
+                        }
                     },
                     palette = palette,
                     confirmEnabled = notebookName.isNotBlank()
@@ -763,6 +730,188 @@ fun CreateNotebookDialog(
             containerColor = palette.dialogSurface,
             shape = ControlMetrics.panel
         )
+    }
+}
+
+/**
+ * Dialog shown when the first search from the empty "Deklo" placeholder would add a history entry,
+ * prompting the user to name the notebook before anything is written to storage.
+ */
+@Composable
+fun FirstSearchNameNotebookDialog(
+    onDismiss: () -> Unit,
+    onSave: (name: String) -> Unit,
+    onClearError: () -> Unit = {},
+    errorMessage: String? = null,
+    isSaving: Boolean = false,
+    appLanguage: String = "de"
+) {
+    var notebookName by remember { mutableStateOf("") }
+    val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
+    val palette = rememberNotebookDialogPalette()
+
+    CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
+        Dialog(
+            onDismissRequest = { if (!isSaving) onDismiss() },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = ControlMetrics.panel,
+                color = palette.dialogSurface,
+                border = BorderStroke(1.dp, palette.cardBorder),
+                modifier = Modifier
+                    .fillMaxWidth(0.90f)
+                    .widthIn(max = 420.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = null,
+                            tint = palette.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = strings.firstSearchNameTitle,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Text(
+                        text = strings.firstSearchNamePrompt,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = palette.onSurfaceVariant
+                    )
+
+                    NotebookNameInputField(
+                        value = notebookName,
+                        onValueChange = {
+                            notebookName = it
+                            onClearError()
+                        },
+                        label = strings.notebookNameFieldLabel,
+                        palette = palette,
+                        enabled = !isSaving,
+                        isError = !errorMessage.isNullOrBlank(),
+                        inputTestTag = "first_search_notebook_name_input"
+                    )
+
+                    if (!errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = errorMessage,
+                            fontSize = 12.sp,
+                            color = palette.error,
+                            modifier = Modifier.testTag("first_search_notebook_name_error")
+                        )
+                    }
+
+                    UnifiedTwoButtonBar(
+                        cancelLabel = strings.cancel,
+                        confirmLabel = strings.saveAction,
+                        onCancel = { if (!isSaving) onDismiss() },
+                        onConfirm = { onSave(notebookName.trim()) },
+                        palette = palette,
+                        confirmEnabled = notebookName.isNotBlank() && !isSaving
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NotebookNameInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    palette: NotebookDialogPalette,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    inputTestTag: String? = null
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val borderColor = when {
+        isError -> palette.error
+        isFocused -> palette.primary
+        else -> palette.cardBorder
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (isError) palette.error else palette.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Surface(
+            shape = ControlMetrics.shape,
+            color = palette.cardSurface,
+            border = BorderStroke(if (isFocused || isError) 1.5.dp else 1.dp, borderColor),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                singleLine = true,
+                maxLines = 1,
+                textStyle = TextStyle(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = palette.onSurface
+                ),
+                cursorBrush = SolidColor(palette.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isFocused = it.isFocused }
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .let { base ->
+                        if (!inputTestTag.isNullOrBlank()) base.testTag(inputTestTag) else base
+                    },
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = label,
+                                fontSize = 14.sp,
+                                color = palette.onSurfaceVariant.copy(alpha = 0.65f),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        innerTextField()
+                    }
+                }
+            )
+        }
     }
 }
 

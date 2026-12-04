@@ -32,22 +32,56 @@ class NotebookRepository(private val context: Context) {
         const val EXPORTS_SUBFOLDER = "Exports"
         const val SYSTEM_BACKUPS_SUBFOLDER = "System_Backups"
         const val INTERNAL_NOTEBOOKS_DIR = "Notizbücher"
+        const val RECOVERED_PHANTOMS_SUBFOLDER = "Recovered_Phantoms"
         const val ROOT_FOLDER_NAME = "Deklination/System_Backups/Notizbücher"
         const val LEGACY_ROOT_FOLDER_NAME = "Deklination/Notizbücher"
         const val DEFAULT_NOTEBOOK_ID = "Allgemein"
+        const val PLACEHOLDER_NOTEBOOK_ID = "__deklo_placeholder__"
+        const val PLACEHOLDER_NOTEBOOK_NAME = "Deklo"
+        const val REGISTRY_FILE_NAME = ".notebook_registry.json"
         const val SETTINGS_FILE_NAME = "settings.json"
         const val HISTORY_FILE_NAME = "history.json"
+        private const val CURRENT_MIGRATION_VERSION = 2
         private const val PREFS_NAME = "notebook_system_prefs"
         private const val PREF_ACTIVE_NOTEBOOK = "active_notebook_id"
         private const val PREF_ACTIVE_NOTEBOOK_NAME = "active_notebook_display_name"
+        private const val PREF_MIGRATION_VERSION = "notebook_migration_version"
+        private const val PREF_CLEANED_PHANTOMS = "cleaned_phantom_fingerprints"
     }
+
+    private data class RegistryActiveEntry(
+        val id: String,
+        val name: String,
+        val origin: NotebookOrigin,
+        val createdAt: Long
+    )
+
+    private data class RegistryPhantomRecord(
+        val fingerprint: String,
+        val type: String,
+        val originalPath: String,
+        val quarantinePath: String? = null,
+        val cleanedAt: Long = System.currentTimeMillis()
+    )
+
+    private data class NotebookRegistry(
+        val migrationVersion: Int = CURRENT_MIGRATION_VERSION,
+        val active: MutableList<RegistryActiveEntry> = mutableListOf(),
+        val cleanedPhantoms: MutableList<RegistryPhantomRecord> = mutableListOf()
+    )
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    val activeIdChanges by lazy { kotlinx.coroutines.flow.MutableStateFlow(getActiveNotebookId()) }
+    val activeIdChanges by lazy {
+        kotlinx.coroutines.flow.MutableStateFlow(
+            prefs.getString(PREF_ACTIVE_NOTEBOOK, null)?.takeIf { it.isNotBlank() } ?: PLACEHOLDER_NOTEBOOK_ID
+        )
+    }
 
     var backupManager: NotebookBackupManager? = null
+
+    internal var deleteNotebookDirOverride: ((File) -> Boolean)? = null
 
     @Volatile
     private var cachedBaseDir: File? = null
@@ -170,11 +204,166 @@ class NotebookRepository(private val context: Context) {
         return dir
     }
 
+    fun isPlaceholderId(notebookId: String?): Boolean =
+        notebookId == null || notebookId.isBlank() || notebookId == PLACEHOLDER_NOTEBOOK_ID
+
+    fun createPlaceholderNotebook(): Notebook {
+        return Notebook(
+            id = PLACEHOLDER_NOTEBOOK_ID,
+            name = PLACEHOLDER_NOTEBOOK_NAME,
+            lastModified = 0L,
+            wordCount = 0,
+            settings = NotebookSettings(
+                notebookName = PLACEHOLDER_NOTEBOOK_NAME,
+                origin = NotebookOrigin.APP_PLACEHOLDER
+            ),
+            isPlaceholder = true,
+            origin = NotebookOrigin.APP_PLACEHOLDER
+        )
+    }
+
+    private fun getRegistryFile(): File = File(getSystemBackupsDirectory(), REGISTRY_FILE_NAME)
+
+    private fun getQuarantineDirectory(): File {
+        val dir = File(getSystemBackupsDirectory(), RECOVERED_PHANTOMS_SUBFOLDER)
+        if (!dir.exists()) {
+            try { dir.mkdirs() } catch (_: Throwable) {}
+        }
+        return dir
+    }
+
+    private fun loadRegistryOrNull(): NotebookRegistry? {
+        val regFile = getRegistryFile()
+        if (!regFile.exists() || !regFile.isFile) return null
+        return try {
+            val raw = regFile.readText(Charsets.UTF_8).trim()
+            if (raw.isEmpty()) return null
+            val root = JSONObject(raw)
+            val version = root.optInt("migrationVersion", 1)
+            val activeArr = root.optJSONArray("active") ?: JSONArray()
+            val activeList = mutableListOf<RegistryActiveEntry>()
+            for (i in 0 until activeArr.length()) {
+                val obj = activeArr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val name = obj.optString("name").trim()
+                if (id.isNotBlank() && id != PLACEHOLDER_NOTEBOOK_ID) {
+                    activeList.add(
+                        RegistryActiveEntry(
+                            id = id,
+                            name = name.ifBlank { id },
+                            origin = NotebookOrigin.fromString(obj.optString("origin")) ?: NotebookOrigin.LEGACY_PRESERVED,
+                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+            val phantomArr = root.optJSONArray("cleanedPhantoms") ?: JSONArray()
+            val phantomList = mutableListOf<RegistryPhantomRecord>()
+            for (i in 0 until phantomArr.length()) {
+                val obj = phantomArr.optJSONObject(i) ?: continue
+                val fp = obj.optString("fingerprint").trim()
+                if (fp.isNotBlank()) {
+                    phantomList.add(
+                        RegistryPhantomRecord(
+                            fingerprint = fp,
+                            type = obj.optString("type", "dir"),
+                            originalPath = obj.optString("originalPath", ""),
+                            quarantinePath = obj.optString("quarantinePath").takeIf { it.isNotBlank() },
+                            cleanedAt = obj.optLong("cleanedAt", 0L)
+                        )
+                    )
+                }
+            }
+            NotebookRegistry(
+                migrationVersion = version,
+                active = activeList,
+                cleanedPhantoms = phantomList
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Error reading notebook registry: ${e.message}")
+            null
+        }
+    }
+
+    private fun loadOrCreateRegistryLocked(): NotebookRegistry {
+        val existing = loadRegistryOrNull()
+        if (existing != null) {
+            val persistedSet = prefs.getStringSet(PREF_CLEANED_PHANTOMS, emptySet()).orEmpty()
+            val knownFps = existing.cleanedPhantoms.mapTo(HashSet()) { it.fingerprint }
+            var added = false
+            for (fp in persistedSet) {
+                if (knownFps.add(fp)) {
+                    existing.cleanedPhantoms.add(
+                        RegistryPhantomRecord(fingerprint = fp, type = "persisted", originalPath = "")
+                    )
+                    added = true
+                }
+            }
+            if (added) saveRegistryLocked(existing)
+            return existing
+        }
+        val persistedSet = prefs.getStringSet(PREF_CLEANED_PHANTOMS, emptySet()).orEmpty()
+        return NotebookRegistry(
+            migrationVersion = prefs.getInt(PREF_MIGRATION_VERSION, 1),
+            active = mutableListOf(),
+            cleanedPhantoms = persistedSet.mapTo(mutableListOf()) {
+                RegistryPhantomRecord(fingerprint = it, type = "persisted", originalPath = "")
+            }
+        )
+    }
+
+    private fun saveRegistryLocked(registry: NotebookRegistry) {
+        try {
+            val root = JSONObject().apply {
+                put("migrationVersion", registry.migrationVersion)
+                val activeArr = JSONArray()
+                registry.active.forEach { entry ->
+                    activeArr.put(
+                        JSONObject().apply {
+                            put("id", entry.id)
+                            put("name", entry.name)
+                            put("origin", entry.origin.name)
+                            put("createdAt", entry.createdAt)
+                        }
+                    )
+                }
+                put("active", activeArr)
+                val phantomArr = JSONArray()
+                registry.cleanedPhantoms.distinctBy { it.fingerprint }.forEach { rec ->
+                    phantomArr.put(
+                        JSONObject().apply {
+                            put("fingerprint", rec.fingerprint)
+                            put("type", rec.type)
+                            put("originalPath", rec.originalPath)
+                            if (!rec.quarantinePath.isNullOrBlank()) put("quarantinePath", rec.quarantinePath)
+                            put("cleanedAt", rec.cleanedAt)
+                        }
+                    )
+                }
+                put("cleanedPhantoms", phantomArr)
+            }
+            writeAtomic(getRegistryFile(), root.toString(2))
+            prefs.edit()
+                .putInt(PREF_MIGRATION_VERSION, registry.migrationVersion)
+                .putStringSet(PREF_CLEANED_PHANTOMS, registry.cleanedPhantoms.map { it.fingerprint }.toSet())
+                .commit()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed saving notebook registry: ${e.message}")
+        }
+    }
+
+    private fun wordSignature(item: WordHistoryEntity): String {
+        val key = normalizeHistoryKey(item.word, item.type)
+        val payload = item.data.ifBlank { item.rawJsonResult }.trim()
+        return "$key|${payload.hashCode()}|${item.meaningEnglish.trim()}|${item.manualTranslation.trim()}"
+    }
+
     /**
      * Synchronizes a single notebook's unified JSON (`Notebook_<Name>.json`) into `Notebooks/`.
      */
     @Synchronized
     fun syncNotebookFileToNotebooksSubfolder(notebookId: String) {
+        if (isPlaceholderId(notebookId)) return
         try {
             val root = getRootDirectory()
             val folder = File(root, notebookId)
@@ -186,8 +375,7 @@ class NotebookRepository(private val context: Context) {
             } else {
                 NotebookSettings(notebookName = notebookId)
             }
-            val cleanName = ExportSharingManager.stripNotebookPrefix(rawSettings.notebookName.ifBlank { notebookId })
-                .ifBlank { DEFAULT_NOTEBOOK_ID }
+            val cleanName = rawSettings.notebookName.trim().ifBlank { notebookId }
             val settings = rawSettings.copy(notebookName = cleanName)
 
             val historyFile = File(folder, HISTORY_FILE_NAME)
@@ -199,6 +387,7 @@ class NotebookRepository(private val context: Context) {
 
             val jsonObj = JSONObject().apply {
                 put("version", 2)
+                put("notebook_id", notebookId)
                 put("notebook_name", cleanName)
                 put("notebookName", cleanName)
                 put("exported_at", System.currentTimeMillis())
@@ -209,7 +398,7 @@ class NotebookRepository(private val context: Context) {
             }
 
             val notebooksDir = getNotebooksDirectory()
-            val targetFileName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = DEFAULT_NOTEBOOK_ID)
+            val targetFileName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = PLACEHOLDER_NOTEBOOK_NAME)
             val targetFile = File(notebooksDir, targetFileName)
             writeAtomic(targetFile, jsonObj.toString(2))
         } catch (e: Exception) {
@@ -217,13 +406,105 @@ class NotebookRepository(private val context: Context) {
         }
     }
 
+    private fun isUnmodifiedAppAllgemeinPlaceholder(
+        dir: File,
+        settingsOrNull: NotebookSettings?,
+        explicitOrigin: NotebookOrigin?,
+        words: List<WordHistoryEntity>,
+        systemBackupsDir: File
+    ): Boolean {
+        val settingsName = settingsOrNull?.notebookName?.trim().orEmpty()
+        val isNamedAllgemein = dir.name.equals(DEFAULT_NOTEBOOK_ID, ignoreCase = true) ||
+            settingsName.equals(DEFAULT_NOTEBOOK_ID, ignoreCase = true)
+        if (!isNamedAllgemein) return false
+        if (words.isNotEmpty()) return false
+        if (explicitOrigin == NotebookOrigin.USER_CREATED ||
+            explicitOrigin == NotebookOrigin.IMPORTED ||
+            explicitOrigin == NotebookOrigin.BACKUP_PROMOTED ||
+            explicitOrigin == NotebookOrigin.LEGACY_PRESERVED
+        ) {
+            return false
+        }
+        if (explicitOrigin == NotebookOrigin.APP_PLACEHOLDER) return true
+
+        // Check whether a non-empty System_Backups snapshot exists for Allgemein -> uncertain origin, preserve!
+        val sysBackupWords = loadSystemBackupHistoryByName(DEFAULT_NOTEBOOK_ID)
+        if (sysBackupWords.isNotEmpty()) return false
+
+        // Check whether Notebooks/Notebook_Allgemein.json has words -> preserve!
+        val nbFile = File(getNotebooksDirectory(), ExportSharingManager.buildNotebookFileName(DEFAULT_NOTEBOOK_ID, defaultName = DEFAULT_NOTEBOOK_ID))
+        if (nbFile.exists() && nbFile.isFile) {
+            val nbWords = runCatching {
+                val root = JSONObject(nbFile.readText(Charsets.UTF_8))
+                val arr = root.optJSONArray("words") ?: root.optJSONArray("history")
+                if (arr != null) parseJsonHistory(arr.toString()) else emptyList()
+            }.getOrDefault(emptyList())
+            if (nbWords.isNotEmpty()) return false
+        }
+
+        val s = settingsOrNull ?: return true
+        val hasCustomizedSettings = s.customApiKey.isNotBlank() ||
+            s.openRouterApiKey.isNotBlank() ||
+            s.storageFolderUri.isNotBlank() ||
+            s.selectedModel.isNotBlank() ||
+            !s.selectedProvider.equals("GEMINI", ignoreCase = true) ||
+            (s.themeColorId !in listOf("Dunkelblau", "Schiefer", "")) ||
+            s.themeMode != "auto" ||
+            s.appLanguage != "de" ||
+            s.translationLanguage != "en" ||
+            s.ttsSpeed != 1.0f ||
+            s.bodyFontSize != 9.0f ||
+            s.headerFontSize != 10.5f
+
+        return !hasCustomizedSettings
+    }
+
+    private fun quarantineDirectorySafely(sourceDir: File, prefix: String): File? {
+        return try {
+            val quarantineRoot = getQuarantineDirectory()
+            val targetDir = File(quarantineRoot, "${System.currentTimeMillis()}_${prefix}_${sourceDir.name}")
+            if (sourceDir.copyRecursively(targetDir, overwrite = true)) {
+                sourceDir.deleteRecursively()
+                targetDir
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed quarantining dir ${sourceDir.name}: ${e.message}")
+            null
+        }
+    }
+
+    private fun quarantineFileSafely(sourceFile: File, prefix: String): File? {
+        return try {
+            val quarantineRoot = getQuarantineDirectory()
+            val targetFile = File(quarantineRoot, "${System.currentTimeMillis()}_${prefix}_${sourceFile.name}")
+            val raw = sourceFile.readText(Charsets.UTF_8)
+            writeAtomic(targetFile, raw)
+            if (targetFile.exists() && targetFile.length() == sourceFile.length()) {
+                sourceFile.delete()
+                targetFile
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed quarantining file ${sourceFile.name}: ${e.message}")
+            null
+        }
+    }
+
     /**
-     * Safely migrates legacy files and folders from the root `Documents/Deklination/` directory
-     * into `Notebooks/` and `System_Backups/` only after verifying the new files are written
-     * completely and validly, then cleans the root directory.
+     * Safely migrates legacy storage layout, cleans up phantom notebooks from pre-v2 state
+     * without promoting leftover directories, stale JSONs, exports, or backups into active notebooks,
+     * and persists the authoritative notebook registry. Idempotent and safe to repeat.
      */
     @Synchronized
     fun migrateLegacyStorageIfNeeded() {
+        runUpgradeAndPhantomCleanupIfNeeded()
+    }
+
+    @Synchronized
+    private fun runUpgradeAndPhantomCleanupIfNeeded() {
         try {
             val baseDir = getBaseDeklinationDirectory()
             val notebooksDir = getNotebooksDirectory()
@@ -236,53 +517,72 @@ class NotebookRepository(private val context: Context) {
             systemBackupsDir.mkdirs()
             internalRoot.mkdirs()
 
-            // 1. Migrate legacy `Deklination/Notizbücher/` directory into `System_Backups/Notizbücher/` and `Notebooks/`
+            val existingRegistry = loadRegistryOrNull()
+            val isUpgradePass = existingRegistry == null || existingRegistry.migrationVersion < CURRENT_MIGRATION_VERSION
+            val registry = loadOrCreateRegistryLocked()
+
+            if (!isUpgradePass) {
+                // Repeat safety: remove any known cleaned phantom directory that may have reappeared (if empty)
+                val knownPhantoms = registry.cleanedPhantoms.mapTo(HashSet()) { it.fingerprint }
+                val currentDirs = internalRoot.listFiles { f -> f.isDirectory } ?: emptyArray()
+                for (dir in currentDirs) {
+                    val activeIds = registry.active.map { it.id }.toSet()
+                    if (dir.name !in activeIds && "dir:${dir.name}" in knownPhantoms) {
+                        val words = readWordsDirectlyFromDir(dir)
+                        if (words.isEmpty()) {
+                            dir.deleteRecursively()
+                        } else {
+                            quarantineDirectorySafely(dir, "phantom_reappeared")
+                        }
+                    }
+                }
+                return
+            }
+
+            // 1. Move any legacy `Deklination/Notizbücher/` folders into `System_Backups/Notizbücher/`
+            // without rewriting names or auto-activating stale copies
             val legacyNotizbuecherDir = File(baseDir, INTERNAL_NOTEBOOKS_DIR)
             if (legacyNotizbuecherDir.exists() && legacyNotizbuecherDir.isDirectory &&
                 legacyNotizbuecherDir.absolutePath != internalRoot.absolutePath
             ) {
                 val legacySubDirs = legacyNotizbuecherDir.listFiles { f -> f.isDirectory } ?: emptyArray()
-                var allSubDirsMigrated = true
+                var allMoved = true
                 for (subDir in legacySubDirs) {
                     try {
-                        val cleanId = sanitizeFileName(ExportSharingManager.stripNotebookPrefix(subDir.name))
-                            .ifBlank { DEFAULT_NOTEBOOK_ID }
-                        val targetSubDir = File(internalRoot, cleanId).apply { mkdirs() }
-
-                        val legacySettings = File(subDir, SETTINGS_FILE_NAME)
-                        val targetSettings = File(targetSubDir, SETTINGS_FILE_NAME)
-                        if (legacySettings.exists() && legacySettings.length() > 0L) {
-                            if (!targetSettings.exists() || targetSettings.length() == 0L) {
+                        val targetSubDir = File(internalRoot, subDir.name)
+                        if (!targetSubDir.exists()) {
+                            if (!subDir.copyRecursively(targetSubDir, overwrite = false)) {
+                                allMoved = false
+                            }
+                        } else {
+                            val legacySettings = File(subDir, SETTINGS_FILE_NAME)
+                            val targetSettings = File(targetSubDir, SETTINGS_FILE_NAME)
+                            if (legacySettings.exists() && (!targetSettings.exists() || targetSettings.length() == 0L)) {
                                 legacySettings.copyTo(targetSettings, overwrite = true)
                             }
-                        }
-
-                        val legacyHistory = File(subDir, HISTORY_FILE_NAME)
-                        val targetHistory = File(targetSubDir, HISTORY_FILE_NAME)
-                        if (legacyHistory.exists() && legacyHistory.length() > 0L) {
-                            val currentTargetText = if (targetHistory.exists()) targetHistory.readText().trim() else ""
-                            if (currentTargetText.isEmpty()) {
+                            val legacyHistory = File(subDir, HISTORY_FILE_NAME)
+                            val targetHistory = File(targetSubDir, HISTORY_FILE_NAME)
+                            if (legacyHistory.exists() && (!targetHistory.exists() || targetHistory.readText().trim().isEmpty())) {
                                 legacyHistory.copyTo(targetHistory, overwrite = true)
                             }
                         }
-
-                        // Sync to active `Notebooks/Notebook_<Name>.json`
-                        syncNotebookFileToNotebooksSubfolder(cleanId)
                     } catch (e: Exception) {
-                        allSubDirsMigrated = false
-                        Log.w(TAG, "Error migrating legacy notebook dir ${subDir.name}: ${e.message}")
+                        allMoved = false
+                        Log.w(TAG, "Error copying legacy dir ${subDir.name}: ${e.message}")
                     }
                 }
-                if (allSubDirsMigrated) {
+                if (allMoved) {
                     legacyNotizbuecherDir.deleteRecursively()
                 }
             }
 
-            // 2. Migrate root `.json` files in `Documents/Deklination/`
+            // 2. Archive internal `history.json` / `settings.json` from root & handle leftover root `.json` files
+            // NEVER turn stale root JSON files into active notebooks!
             val rootJsonFiles = baseDir.listFiles { f ->
                 f.isFile && f.name.endsWith(".json", ignoreCase = true)
             } ?: emptyArray()
 
+            val staleRootSnapshots = mutableListOf<Pair<File, List<WordHistoryEntity>>>()
             for (rootFile in rootJsonFiles) {
                 try {
                     val fileName = rootFile.name
@@ -292,361 +592,373 @@ class NotebookRepository(private val context: Context) {
                         continue
                     }
 
-                    val isValidJson = try {
-                        if (rawText.startsWith("[")) {
-                            JSONArray(rawText)
-                            true
-                        } else if (rawText.startsWith("{")) {
-                            JSONObject(rawText)
-                            true
-                        } else false
-                    } catch (_: Exception) {
-                        false
-                    }
-
+                    val isValidJson = runCatching {
+                        when {
+                            rawText.startsWith("[") -> { JSONArray(rawText); true }
+                            rawText.startsWith("{") -> { JSONObject(rawText); true }
+                            else -> false
+                        }
+                    }.getOrDefault(false)
                     if (!isValidJson) continue
 
                     if (fileName.equals(HISTORY_FILE_NAME, ignoreCase = true) ||
                         fileName.equals(SETTINGS_FILE_NAME, ignoreCase = true)
                     ) {
-                        // Internal state file -> move to System_Backups/
                         val targetSysFile = File(systemBackupsDir, fileName)
                         val archiveDest = if (!targetSysFile.exists() || targetSysFile.length() == 0L) {
                             targetSysFile
                         } else {
-                            val existingText = try { targetSysFile.readText(Charsets.UTF_8).trim() } catch (_: Exception) { "" }
+                            val existingText = runCatching { targetSysFile.readText(Charsets.UTF_8).trim() }.getOrDefault("")
                             if ((existingText.isEmpty() || existingText == "[]") && rawText != "[]") {
                                 targetSysFile
                             } else {
                                 File(systemBackupsDir, "legacy_root_$fileName")
                             }
                         }
-                        val tmp = File(systemBackupsDir, ".tmp_${System.nanoTime()}.json")
-                        tmp.writeText(rawText, Charsets.UTF_8)
-                        if (tmp.exists() && tmp.length() > 0L) {
-                            tmp.copyTo(archiveDest, overwrite = true)
-                            tmp.delete()
-                            if (archiveDest.exists() && archiveDest.length() > 0L) {
-                                rootFile.delete()
-                            }
-                        } else {
-                            tmp.delete()
+                        writeAtomic(archiveDest, rawText)
+                        if (archiveDest.exists() && archiveDest.length() > 0L) {
+                            rootFile.delete()
                         }
                     } else {
-                        // Root notebook `.json` file (e.g. `A1.1.json` or `Notebook_A1.1.json`)
-                        val parsed = parseImportedJson(rawText, fileName)
-                        if (parsed is ImportedJsonResult.SingleNotebook) {
-                            val cleanName = ExportSharingManager.stripNotebookPrefix(parsed.detectedName)
-                                .ifBlank { ExportSharingManager.stripNotebookPrefix(fileName) }
-                                .ifBlank { DEFAULT_NOTEBOOK_ID }
-                            val safeFolderId = sanitizeFileName(cleanName).ifBlank { DEFAULT_NOTEBOOK_ID }
-                            val nbDir = File(internalRoot, safeFolderId).apply { mkdirs() }
-                            val nbSettingsFile = File(nbDir, SETTINGS_FILE_NAME)
-                            val nbHistoryFile = File(nbDir, HISTORY_FILE_NAME)
-
-                            if (!nbSettingsFile.exists() || nbSettingsFile.length() == 0L) {
-                                val finalSettings = (parsed.settings ?: NotebookSettings(notebookName = cleanName))
-                                    .copy(notebookName = cleanName)
-                                nbSettingsFile.writeText(finalSettings.toJson(), Charsets.UTF_8)
-                            }
-                            val existingHistoryText = if (nbHistoryFile.exists()) nbHistoryFile.readText().trim() else ""
-                            if (existingHistoryText.isEmpty()) {
-                                nbHistoryFile.writeText(serializeHistoryToJson(parsed.words).toString(2), Charsets.UTF_8)
-                            }
-
-                            syncNotebookFileToNotebooksSubfolder(safeFolderId)
+                        val parsedWords = when (val parsed = parseImportedJson(rawText, fileName)) {
+                            is ImportedJsonResult.SingleNotebook -> parsed.words
+                            is ImportedJsonResult.MultipleNotebooks -> parsed.packages.flatMap { it.words }
+                            ImportedJsonResult.EmptyOrInvalid -> emptyList()
                         }
-
-                        // Move old root copy into System_Backups/ and verify before deleting from root
-                        val backupArchive = File(systemBackupsDir, fileName)
-                        val tmp = File(systemBackupsDir, ".tmp_${System.nanoTime()}.json")
-                        tmp.writeText(rawText, Charsets.UTF_8)
-                        if (tmp.exists() && tmp.length() > 0L) {
-                            tmp.copyTo(backupArchive, overwrite = true)
-                            tmp.delete()
-                            val targetNotebookFile = File(
-                                notebooksDir,
-                                ExportSharingManager.buildNotebookFileName(fileName)
-                            )
-                            if (backupArchive.exists() && backupArchive.length() > 0L &&
-                                (!targetNotebookFile.exists() || targetNotebookFile.length() > 0L)
-                            ) {
-                                rootFile.delete()
-                            }
-                        } else {
-                            tmp.delete()
-                        }
+                        staleRootSnapshots.add(rootFile to parsedWords)
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Error migrating root file ${rootFile.name}: ${e.message}")
+                    Log.w(TAG, "Error handling root file ${rootFile.name}: ${e.message}")
                 }
             }
 
-            // 3. Check `Notebooks/` subfolder for any existing `.json` files (both `Notebook_<Name>.json` and legacy `<Name>.json`)
+            // 3. Classify existing directories in `internalRoot` by origin and artifact nature (never by user display name/number)
+            val dirs = internalRoot.listFiles { f -> f.isDirectory } ?: emptyArray()
+            val cleanedPhantomSet = registry.cleanedPhantoms.mapTo(HashSet()) { it.fingerprint }
+
+            data class InspectedDir(
+                val dir: File,
+                val settingsFileExists: Boolean,
+                val settings: NotebookSettings?,
+                val explicitOrigin: NotebookOrigin?,
+                val words: List<WordHistoryEntity>,
+                val isPhantom: Boolean,
+                val isEmptyAppAllgemein: Boolean
+            )
+
+            val inspected = dirs.map { dir ->
+                val settingsFile = File(dir, SETTINGS_FILE_NAME)
+                val settingsExists = settingsFile.exists() && settingsFile.isFile
+                val settingsRaw = if (settingsExists) runCatching { settingsFile.readText(Charsets.UTF_8) }.getOrNull() else null
+                val explicitOrigin = settingsRaw?.let { NotebookSettings.parseExplicitOrigin(it) }
+                val settings = settingsRaw?.let { NotebookSettings.fromJson(it, fallbackName = dir.name) }
+                val words = readWordsDirectlyFromDir(dir)
+
+                val isEmptyAllgemein = isUnmodifiedAppAllgemeinPlaceholder(
+                    dir = dir,
+                    settingsOrNull = settings,
+                    explicitOrigin = explicitOrigin,
+                    words = words,
+                    systemBackupsDir = systemBackupsDir
+                )
+                val isKnownCleaned = "dir:${dir.name}" in cleanedPhantomSet
+                val isExplicitPlaceholder = explicitOrigin == NotebookOrigin.APP_PLACEHOLDER
+                val isMirrorDir = dir.name.startsWith(ExportSharingManager.NOTEBOOK_FILE_PREFIX, ignoreCase = true) ||
+                    dir.name.equals(SYSTEM_BACKUPS_SUBFOLDER, ignoreCase = true)
+                val isNoSettingsLeftover = !settingsExists
+
+                val isPhantom = isKnownCleaned || isEmptyAllgemein || isExplicitPlaceholder || isMirrorDir || isNoSettingsLeftover
+                InspectedDir(
+                    dir = dir,
+                    settingsFileExists = settingsExists,
+                    settings = settings,
+                    explicitOrigin = explicitOrigin,
+                    words = words,
+                    isPhantom = isPhantom,
+                    isEmptyAppAllgemein = isEmptyAllgemein
+                )
+            }
+
+            val confirmedDirs = inspected.filter { !it.isPhantom }
+            val phantomDirs = inspected.filter { it.isPhantom }
+
+            val confirmedWordSignatures = HashSet<String>()
+            val existingActiveIds = registry.active.mapTo(HashSet()) { it.id }
+
+            for (item in confirmedDirs) {
+                val id = item.dir.name
+                val s = item.settings ?: NotebookSettings(notebookName = id, origin = NotebookOrigin.LEGACY_PRESERVED)
+                val resolvedOrigin = item.explicitOrigin ?: NotebookOrigin.LEGACY_PRESERVED
+                val resolvedName = ExportSharingManager.stripNotebookPrefix(s.notebookName.ifBlank { id }).trim().ifBlank { id }
+                val updatedSettings = s.copy(notebookName = resolvedName, origin = resolvedOrigin)
+                if (item.explicitOrigin == null || s.notebookName != resolvedName) {
+                    runCatching {
+                        writeAtomic(File(item.dir, SETTINGS_FILE_NAME), updatedSettings.toJson())
+                    }
+                }
+                item.words.forEach { confirmedWordSignatures.add(wordSignature(it)) }
+
+                if (id !in existingActiveIds) {
+                    registry.active.add(
+                        RegistryActiveEntry(
+                            id = id,
+                            name = resolvedName,
+                            origin = resolvedOrigin,
+                            createdAt = item.dir.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
+                        )
+                    )
+                    existingActiveIds.add(id)
+                }
+                syncNotebookFileToNotebooksSubfolder(id)
+            }
+
+            // Clean or quarantine phantom directories
+            for (phantom in phantomDirs) {
+                val fp = "dir:${phantom.dir.name}"
+                val isRedundantOrEmpty = phantom.words.isEmpty() ||
+                    (confirmedDirs.isNotEmpty() && phantom.words.all { wordSignature(it) in confirmedWordSignatures })
+
+                if (phantom.isEmptyAppAllgemein || isRedundantOrEmpty) {
+                    val origPath = phantom.dir.absolutePath
+                    phantom.dir.deleteRecursively()
+                    if (phantom.isEmptyAppAllgemein) {
+                        val nbFile = File(notebooksDir, ExportSharingManager.buildNotebookFileName(DEFAULT_NOTEBOOK_ID, defaultName = DEFAULT_NOTEBOOK_ID))
+                        if (nbFile.exists()) nbFile.delete()
+                        val sysFile = File(systemBackupsDir, ExportSharingManager.buildNotebookFileName(DEFAULT_NOTEBOOK_ID, defaultName = DEFAULT_NOTEBOOK_ID))
+                        if (sysFile.exists()) {
+                            val sysWords = loadSystemBackupHistoryByName(DEFAULT_NOTEBOOK_ID)
+                            if (sysWords.isEmpty()) sysFile.delete()
+                        }
+                        val legacySys = File(systemBackupsDir, "$DEFAULT_NOTEBOOK_ID.json")
+                        if (legacySys.exists() && loadSystemBackupHistoryByName(DEFAULT_NOTEBOOK_ID).isEmpty()) {
+                            legacySys.delete()
+                        }
+                    }
+                    if (fp !in cleanedPhantomSet) {
+                        registry.cleanedPhantoms.add(
+                            RegistryPhantomRecord(
+                                fingerprint = fp,
+                                type = "dir",
+                                originalPath = origPath
+                            )
+                        )
+                        cleanedPhantomSet.add(fp)
+                    }
+                    registry.active.removeAll { it.id == phantom.dir.name }
+                } else {
+                    // Unique entries present OR uncertain origin: preserve in Recoverable_Phantoms, never silently delete!
+                    val origPath = phantom.dir.absolutePath
+                    val quarantined = quarantineDirectorySafely(phantom.dir, "phantom_dir")
+                    if (fp !in cleanedPhantomSet) {
+                        registry.cleanedPhantoms.add(
+                            RegistryPhantomRecord(
+                                fingerprint = fp,
+                                type = "dir",
+                                originalPath = origPath,
+                                quarantinePath = quarantined?.absolutePath
+                            )
+                        )
+                        cleanedPhantomSet.add(fp)
+                    }
+                    registry.active.removeAll { it.id == phantom.dir.name }
+                }
+            }
+
+            // Finish handling stale root JSON files (after confirmedWordSignatures are collected)
+            for ((rootFile, words) in staleRootSnapshots) {
+                val fp = "root_json:${rootFile.name}"
+                val isEmptyOrRedundant = words.isEmpty() ||
+                    (confirmedWordSignatures.isNotEmpty() && words.all { wordSignature(it) in confirmedWordSignatures })
+                val origPath = rootFile.absolutePath
+                var quarantinePath: String? = null
+                if (isEmptyOrRedundant) {
+                    val backupCopy = File(systemBackupsDir, rootFile.name)
+                    if (words.isNotEmpty() && !backupCopy.exists()) {
+                        writeAtomic(backupCopy, rootFile.readText(Charsets.UTF_8))
+                    }
+                    rootFile.delete()
+                } else {
+                    // Preserve unique entries safely in System_Backups & Recovered_Phantoms, NEVER activate as notebook!
+                    val quarantineFile = quarantineFileSafely(rootFile, "root")
+                    quarantinePath = quarantineFile?.absolutePath
+                }
+                if (fp !in cleanedPhantomSet) {
+                    registry.cleanedPhantoms.add(
+                        RegistryPhantomRecord(
+                            fingerprint = fp,
+                            type = "json",
+                            originalPath = origPath,
+                            quarantinePath = quarantinePath
+                        )
+                    )
+                    cleanedPhantomSet.add(fp)
+                }
+            }
+
+            // 4. Clean stale/unlinked JSON files inside `Notebooks/` subfolder (never turn them into active notebooks!)
+            val activeMirrorFileNames = registry.active.map {
+                ExportSharingManager.buildNotebookFileName(it.name, defaultName = PLACEHOLDER_NOTEBOOK_NAME).lowercase(Locale.ROOT)
+            }.toSet()
+
             val notebookJsonFiles = notebooksDir.listFiles { f ->
                 f.isFile && f.name.endsWith(".json", ignoreCase = true) && !f.name.startsWith(".")
             } ?: emptyArray()
 
             for (nbFile in notebookJsonFiles) {
                 try {
+                    if (nbFile.name.lowercase(Locale.ROOT) in activeMirrorFileNames) continue
                     val rawText = nbFile.readText(Charsets.UTF_8).trim()
-                    if (rawText.isEmpty()) continue
-                    val parsed = parseImportedJson(rawText, nbFile.name)
-                    if (parsed is ImportedJsonResult.SingleNotebook) {
-                        val cleanName = ExportSharingManager.stripNotebookPrefix(parsed.detectedName)
-                            .ifBlank { ExportSharingManager.stripNotebookPrefix(nbFile.name) }
-                            .ifBlank { DEFAULT_NOTEBOOK_ID }
-                        val safeFolderId = sanitizeFileName(cleanName).ifBlank { DEFAULT_NOTEBOOK_ID }
-                        val nbDir = File(internalRoot, safeFolderId).apply { mkdirs() }
-                        val nbSettingsFile = File(nbDir, SETTINGS_FILE_NAME)
-                        val nbHistoryFile = File(nbDir, HISTORY_FILE_NAME)
-
-                        if (!nbSettingsFile.exists() || nbSettingsFile.length() == 0L) {
-                            val finalSettings = (parsed.settings ?: NotebookSettings(notebookName = cleanName))
-                                .copy(notebookName = cleanName)
-                            nbSettingsFile.writeText(finalSettings.toJson(), Charsets.UTF_8)
-                        }
-                        val existingHistoryText = if (nbHistoryFile.exists()) nbHistoryFile.readText().trim() else ""
-                        if ((existingHistoryText.isEmpty()) && parsed.words.isNotEmpty()) {
-                            nbHistoryFile.writeText(serializeHistoryToJson(parsed.words).toString(2), Charsets.UTF_8)
-                        }
-
-                        val expectedFileName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = DEFAULT_NOTEBOOK_ID)
-                        if (!nbFile.name.equals(expectedFileName, ignoreCase = true)) {
-                            // Legacy unprefixed file inside Notebooks/ -> create Notebook_<Name>.json and move legacy copy to System_Backups/
-                            syncNotebookFileToNotebooksSubfolder(safeFolderId)
-                            val newPrefixedFile = File(notebooksDir, expectedFileName)
-                            if (newPrefixedFile.exists() && newPrefixedFile.length() > 0L) {
-                                nbFile.copyTo(File(systemBackupsDir, nbFile.name), overwrite = true)
-                                nbFile.delete()
-                            }
+                    val words = if (rawText.isEmpty()) emptyList() else {
+                        when (val parsed = parseImportedJson(rawText, nbFile.name)) {
+                            is ImportedJsonResult.SingleNotebook -> parsed.words
+                            is ImportedJsonResult.MultipleNotebooks -> parsed.packages.flatMap { it.words }
+                            ImportedJsonResult.EmptyOrInvalid -> emptyList()
                         }
                     }
+                    val fp = "notebooks_json:${nbFile.name}"
+                    val origPath = nbFile.absolutePath
+                    var qPath: String? = null
+                    val isEmptyOrRedundant = words.isEmpty() ||
+                        (confirmedWordSignatures.isNotEmpty() && words.all { wordSignature(it) in confirmedWordSignatures })
+                    if (isEmptyOrRedundant) {
+                        nbFile.delete()
+                    } else {
+                        qPath = quarantineFileSafely(nbFile, "notebooks_stale")?.absolutePath
+                    }
+                    if (fp !in cleanedPhantomSet) {
+                        registry.cleanedPhantoms.add(
+                            RegistryPhantomRecord(
+                                fingerprint = fp,
+                                type = "json",
+                                originalPath = origPath,
+                                quarantinePath = qPath
+                            )
+                        )
+                        cleanedPhantomSet.add(fp)
+                    }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Error inspecting notebook file ${nbFile.name}: ${e.message}")
+                    Log.w(TAG, "Error inspecting stale Notebooks/ file ${nbFile.name}: ${e.message}")
                 }
             }
-            // 4. Consolidate any duplicate notebook folders inside System_Backups/Notizbücher/
-            // (e.g. if both `A1.1` and `Notebook_A1.1` exist with the same stripped display name)
-            consolidateDuplicateNotebookDirectories(internalRoot, systemBackupsDir)
+
+            val updatedRegistry = registry.copy(migrationVersion = CURRENT_MIGRATION_VERSION)
+            saveRegistryLocked(updatedRegistry)
+
+            // Reconcile active preference: keep previously selected valid notebook if it exists;
+            // clear if it pointed to a removed phantom or empty Allgemein placeholder.
+            val savedActive = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)?.trim()
+            val validActiveEntry = updatedRegistry.active.firstOrNull { entry ->
+                entry.id == savedActive && File(internalRoot, entry.id).let { it.exists() && it.isDirectory }
+            }
+            if (validActiveEntry != null) {
+                prefs.edit()
+                    .putString(PREF_ACTIVE_NOTEBOOK, validActiveEntry.id)
+                    .putString(PREF_ACTIVE_NOTEBOOK_NAME, validActiveEntry.name)
+                    .commit()
+                activeIdChanges.value = validActiveEntry.id
+            } else {
+                val fallbackEntry = updatedRegistry.active.firstOrNull { entry ->
+                    File(internalRoot, entry.id).let { it.exists() && it.isDirectory }
+                }
+                if (fallbackEntry != null) {
+                    prefs.edit()
+                        .putString(PREF_ACTIVE_NOTEBOOK, fallbackEntry.id)
+                        .putString(PREF_ACTIVE_NOTEBOOK_NAME, fallbackEntry.name)
+                        .commit()
+                    activeIdChanges.value = fallbackEntry.id
+                } else {
+                    prefs.edit()
+                        .remove(PREF_ACTIVE_NOTEBOOK)
+                        .remove(PREF_ACTIVE_NOTEBOOK_NAME)
+                        .commit()
+                    activeIdChanges.value = PLACEHOLDER_NOTEBOOK_ID
+                }
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "Storage migration note: ${e.message}")
+            Log.w(TAG, "Storage upgrade cleanup note: ${e.message}")
         }
     }
 
-    private val duplicateSuffixRegex = Regex("""(?:\s*_\d+|\s*\(\d+\))+$""")
+    private fun readWordsDirectlyFromDir(dir: File): List<WordHistoryEntity> {
+        val historyFile = File(dir, HISTORY_FILE_NAME)
+        if (!historyFile.exists() && !File(historyFile.path + ".bak").exists()) return emptyList()
+        return try {
+            val content = android.util.AtomicFile(historyFile).readFully().toString(Charsets.UTF_8).trim()
+            parseJsonHistory(content)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
-    // A numeric suffix may be part of a user-created notebook's identity.
+    // Preserved helper for external callers (only strips Notebook_ prefix, never strips numbers or suffixes)
     fun stripDuplicateNotebookSuffix(rawName: String): String =
         ExportSharingManager.stripNotebookPrefix(rawName).trim()
 
     /**
-     * Consolidates any duplicate directories inside `internalRoot` that normalize to the same
-     * clean notebook name (including `Notebook_A1.1`, `A1.1_1`, `A1.1 (2)` alongside `A1.1`),
-     * merging missing words safely into the canonical directory and archiving duplicate copies
-     * into `System_Backups/` so they remain accessible in the Backup tabs without cluttering Primary.
-     */
-    private fun consolidateDuplicateNotebookDirectories(internalRoot: File, systemBackupsDir: File) {
-        val dirs = internalRoot.listFiles { f -> f.isDirectory } ?: return
-        if (dirs.size <= 1) return
-
-        val savedActiveId = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)
-        val unsuffixedBaseNames = dirs.mapNotNull { dir ->
-            val withoutPrefix = ExportSharingManager.stripNotebookPrefix(dir.name).trim()
-            if (!duplicateSuffixRegex.containsMatchIn(withoutPrefix)) {
-                withoutPrefix.lowercase(Locale.ROOT)
-            } else null
-        }.toSet()
-
-        val grouped = dirs.groupBy { dir ->
-            val rawSettingsName = try {
-                val sf = File(dir, SETTINGS_FILE_NAME)
-                if (sf.exists()) NotebookSettings.fromJson(sf.readText(), fallbackName = dir.name).notebookName
-                else dir.name
-            } catch (_: Throwable) {
-                dir.name
-            }
-            val cleanSettingsName = ExportSharingManager.stripNotebookPrefix(rawSettingsName.ifBlank { dir.name }).trim()
-            val baseFromDir = stripDuplicateNotebookSuffix(dir.name)
-            val canonicalKey = if (
-                duplicateSuffixRegex.containsMatchIn(dir.name) &&
-                baseFromDir.isNotBlank() &&
-                unsuffixedBaseNames.contains(baseFromDir.lowercase(Locale.ROOT)) &&
-                rawSettingsName.trim().equals(dir.name.trim(), ignoreCase = true)
-            ) {
-                baseFromDir
-            } else {
-                cleanSettingsName.ifBlank { baseFromDir }.ifBlank { dir.name }
-            }
-            canonicalKey.trim().lowercase(Locale.ROOT)
-        }
-
-        for ((_, group) in grouped) {
-            if (group.size <= 1) continue
-            val canonicalDir = group.maxByOrNull { dir ->
-                val isActiveBonus = if (dir.name == savedActiveId) 1_000_000_000L else 0L
-                val isUnprefixedBonus = if (!dir.name.startsWith(ExportSharingManager.NOTEBOOK_FILE_PREFIX, ignoreCase = true)) 10_000_000L else 0L
-                val isUnsuffixedBonus = if (!duplicateSuffixRegex.containsMatchIn(dir.name)) 50_000_000L else 0L
-                val hf = File(dir, HISTORY_FILE_NAME)
-                val sizeBonus = if (hf.exists()) hf.length().coerceAtMost(1_000_000L) else 0L
-                isActiveBonus + isUnsuffixedBonus + isUnprefixedBonus + sizeBonus + (dir.lastModified() / 1000L)
-            } ?: continue
-
-            val canonicalWords = loadNotebookHistoryLocalOnly(canonicalDir.name).toMutableList()
-            var mergedWords = canonicalWords.toList()
-            for (dupDir in group) {
-                if (dupDir.absolutePath == canonicalDir.absolutePath) continue
-                try {
-                    val dupWords = loadNotebookHistoryLocalOnly(dupDir.name)
-                    if (dupWords.isNotEmpty()) {
-                        mergedWords = mergeItemsCumulatively(mergedWords, dupWords)
-                        val archiveFile = File(systemBackupsDir, "archived_${dupDir.name}_$HISTORY_FILE_NAME")
-                        File(dupDir, HISTORY_FILE_NAME).takeIf { it.exists() && it.length() > 0L }?.copyTo(archiveFile, overwrite = true)
-                    }
-                    if (savedActiveId == dupDir.name) {
-                        prefs.edit().putString(PREF_ACTIVE_NOTEBOOK, canonicalDir.name).apply()
-                    }
-                    dupDir.deleteRecursively()
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed consolidating duplicate dir ${dupDir.name}: ${e.message}")
-                }
-            }
-
-            // Ensure canonical directory's settings.json uses the clean unprefixed name
-            try {
-                val sf = File(canonicalDir, SETTINGS_FILE_NAME)
-                if (sf.exists()) {
-                    val currentSettings = NotebookSettings.fromJson(sf.readText(), fallbackName = canonicalDir.name)
-                    val cleanCanonicalName = ExportSharingManager.stripNotebookPrefix(
-                        currentSettings.notebookName.ifBlank { canonicalDir.name }
-                    ).trim().ifBlank { canonicalDir.name }
-                    if (cleanCanonicalName != currentSettings.notebookName) {
-                        sf.writeText(currentSettings.copy(notebookName = cleanCanonicalName).toJson(), Charsets.UTF_8)
-                    }
-                }
-            } catch (_: Throwable) {}
-
-            if (mergedWords.size > canonicalWords.size) {
-                saveNotebookHistoryLocalOnly(canonicalDir.name, mergedWords)
-            } else {
-                syncNotebookFileToNotebooksSubfolder(canonicalDir.name)
-            }
-            syncInternalBackupCumulatively(canonicalDir.name, mergedWords)
-        }
-    }
-
-    /**
-     * Ensures the root directory and the default "Allgemein" notebook exist.
-     * Also migrates legacy history and preferences if present.
+     * Initializes storage & runs one-time upgrade/phantom cleanup without creating any
+     * automatic `"Allgemein"` or `"Deklo"` notebook file on disk.
      */
     @Synchronized
     fun ensureInitialized() {
         if (isInitialized) return
-        migrateLegacyStorageIfNeeded()
-        val root = getRootDirectory()
-        val notebookDirs = try {
-            root.listFiles { file -> file.isDirectory }
-        } catch (_: Exception) {
-            null
-        }
-
-        if (notebookDirs.isNullOrEmpty()) {
-            val defaultFolder = File(root, DEFAULT_NOTEBOOK_ID)
-            try {
-                defaultFolder.mkdirs()
-            } catch (_: Throwable) {}
-
-            // Initialize default settings.json
-            val defaultSettings = NotebookSettings(
-                notebookName = DEFAULT_NOTEBOOK_ID,
-                themeColorId = "Dunkelblau",
-                themeMode = "auto"
-            )
-            val settingsFile = File(defaultFolder, SETTINGS_FILE_NAME)
-            try {
-                settingsFile.writeText(defaultSettings.toJson())
-            } catch (e: Exception) {
-                Log.e(TAG, "Error creating initial settings.json", e)
-            }
-
-            // Check if System_Backups/history.json or legacy Documents/Deklination/history.json exists and migrate
-            val defaultHistoryFile = File(defaultFolder, HISTORY_FILE_NAME)
-            try {
-                val sysBackupHistory = File(getSystemBackupsDirectory(), HISTORY_FILE_NAME)
-                val legacyFile = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
-                    "Deklination/history.json"
-                )
-                val sourceHistory = when {
-                    sysBackupHistory.exists() && sysBackupHistory.length() > 0L -> sysBackupHistory
-                    legacyFile.exists() && legacyFile.length() > 0L -> legacyFile
-                    else -> null
-                }
-                if (sourceHistory != null) {
-                    try {
-                        sourceHistory.copyTo(defaultHistoryFile, overwrite = true)
-                    } catch (e: Exception) {
-                        defaultHistoryFile.writeText("[]")
-                    }
-                } else {
-                    defaultHistoryFile.writeText("[]")
-                }
-            } catch (_: Exception) {
-                try {
-                    if (!defaultHistoryFile.exists()) {
-                        defaultHistoryFile.writeText("[]")
-                    }
-                } catch (_: Exception) {}
-            }
-
-            prefs.edit().putString(PREF_ACTIVE_NOTEBOOK, DEFAULT_NOTEBOOK_ID).apply()
-            syncNotebookFileToNotebooksSubfolder(DEFAULT_NOTEBOOK_ID)
-        }
+        runUpgradeAndPhantomCleanupIfNeeded()
         isInitialized = true
     }
+
+    @Synchronized
+    fun hasSavedNotebooks(): Boolean = listAllNotebooks().isNotEmpty()
 
     fun getActiveNotebookId(): String {
         ensureInitialized()
         val saved = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)
-        if (!saved.isNullOrBlank()) {
-            val folder = File(getRootDirectory(), saved)
-            if (folder.exists() && folder.isDirectory) {
-                return saved
-            }
+        val savedList = listAllNotebooks()
+        if (!saved.isNullOrBlank() && saved != PLACEHOLDER_NOTEBOOK_ID) {
+            val matched = savedList.find { it.id == saved }
+            if (matched != null) return matched.id
         }
-        val firstAvailable = listAllNotebooks().firstOrNull()?.id ?: DEFAULT_NOTEBOOK_ID
-        prefs.edit().putString(PREF_ACTIVE_NOTEBOOK, firstAvailable).apply()
-        return firstAvailable
+        val firstAvailable = savedList.firstOrNull()
+        if (firstAvailable != null) {
+            prefs.edit()
+                .putString(PREF_ACTIVE_NOTEBOOK, firstAvailable.id)
+                .putString(PREF_ACTIVE_NOTEBOOK_NAME, firstAvailable.name)
+                .apply()
+            activeIdChanges.value = firstAvailable.id
+            return firstAvailable.id
+        }
+        prefs.edit()
+            .remove(PREF_ACTIVE_NOTEBOOK)
+            .remove(PREF_ACTIVE_NOTEBOOK_NAME)
+            .apply()
+        activeIdChanges.value = PLACEHOLDER_NOTEBOOK_ID
+        return PLACEHOLDER_NOTEBOOK_ID
     }
 
     fun setActiveNotebookId(id: String) {
-        val folder = File(getRootDirectory(), id)
-        if (folder.exists() && folder.isDirectory) {
-            val settingsFile = File(folder, SETTINGS_FILE_NAME)
-            val displayName = if (settingsFile.exists()) {
-                try {
-                    val raw = NotebookSettings.fromJson(settingsFile.readText(), fallbackName = id).notebookName
-                    ExportSharingManager.stripNotebookPrefix(raw).trim().ifBlank {
-                        ExportSharingManager.stripNotebookPrefix(id).trim().ifBlank { id }
-                    }
-                } catch (_: Throwable) {
-                    ExportSharingManager.stripNotebookPrefix(id).trim().ifBlank { id }
-                }
-            } else {
-                ExportSharingManager.stripNotebookPrefix(id).trim().ifBlank { id }
-            }
+        if (isPlaceholderId(id)) {
             prefs.edit()
-                .putString(PREF_ACTIVE_NOTEBOOK, id)
-                .putString(PREF_ACTIVE_NOTEBOOK_NAME, displayName)
+                .remove(PREF_ACTIVE_NOTEBOOK)
+                .remove(PREF_ACTIVE_NOTEBOOK_NAME)
                 .apply()
-            activeIdChanges.value = id
+            activeIdChanges.value = PLACEHOLDER_NOTEBOOK_ID
+            return
+        }
+        ensureInitialized()
+        val all = listAllNotebooks()
+        val target = all.find { it.id == id } ?: return
+        val folder = File(getRootDirectory(), target.id)
+        if (folder.exists() && folder.isDirectory) {
+            prefs.edit()
+                .putString(PREF_ACTIVE_NOTEBOOK, target.id)
+                .putString(PREF_ACTIVE_NOTEBOOK_NAME, target.name)
+                .apply()
+            activeIdChanges.value = target.id
         }
     }
 
     /**
-     * Synchronously resolves the persisted active [Notebook] on cold start without running
-     * full directory migrations or word-count scans, so the first UI frame immediately displays
-     * the true active notebook (e.g. "A1.1") without ever flashing "Allgemein".
+     * Synchronously resolves the persisted active [Notebook] on cold start without triggering
+     * migrations or word-count scans, or returns the unpersisted [PLACEHOLDER_NOTEBOOK_NAME]
+     * ("Deklo") placeholder if no saved notebooks exist.
      */
     fun getQuickInitialActiveNotebook(): Notebook {
         val savedId = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)?.trim()
@@ -667,18 +979,16 @@ class NotebookRepository(private val context: Context) {
         }
 
         val existingRoot = candidateRoots.firstOrNull { it.exists() && it.isDirectory }
+        val registry = loadRegistryOrNull()
 
-        if (!savedId.isNullOrBlank()) {
-            val cleanSavedId = stripDuplicateNotebookSuffix(savedId).ifBlank { savedId }
+        if (!savedId.isNullOrBlank() && savedId != PLACEHOLDER_NOTEBOOK_ID) {
             val matchedDir = existingRoot?.let { root ->
-                listOf(File(root, savedId), File(root, cleanSavedId))
-                    .firstOrNull { it.exists() && it.isDirectory }
+                File(root, savedId).takeIf { it.exists() && it.isDirectory }
             }
-            if (matchedDir != null) {
+            val inRegistry = registry == null || registry.active.any { it.id == savedId }
+            if (matchedDir != null && inRegistry) {
                 val settingsFile = File(matchedDir, SETTINGS_FILE_NAME)
-                val fallbackDisplay = ExportSharingManager.stripNotebookPrefix(
-                    savedName?.ifBlank { matchedDir.name } ?: matchedDir.name
-                ).trim().ifBlank { matchedDir.name }
+                val fallbackDisplay = savedName?.ifBlank { matchedDir.name } ?: matchedDir.name
                 val rawSettings = if (settingsFile.exists()) {
                     try {
                         NotebookSettings.fromJson(settingsFile.readText(), fallbackName = fallbackDisplay)
@@ -688,134 +998,86 @@ class NotebookRepository(private val context: Context) {
                 } else {
                     NotebookSettings(notebookName = fallbackDisplay)
                 }
-                val cleanDisplayName = ExportSharingManager.stripNotebookPrefix(
-                    rawSettings.notebookName.ifBlank { fallbackDisplay }
-                ).trim().ifBlank { fallbackDisplay }
+                val cleanDisplayName = rawSettings.notebookName.ifBlank { fallbackDisplay }
                 return Notebook(
                     id = matchedDir.name,
                     name = cleanDisplayName,
                     lastModified = matchedDir.lastModified(),
                     wordCount = 0,
-                    settings = rawSettings.copy(notebookName = cleanDisplayName)
+                    settings = rawSettings.copy(notebookName = cleanDisplayName),
+                    isPlaceholder = false,
+                    origin = rawSettings.origin
                 )
             }
-
-            val cleanDisplay = ExportSharingManager.stripNotebookPrefix(
-                savedName?.ifBlank { savedId } ?: savedId
-            ).trim().ifBlank { savedId }
-            return Notebook(
-                id = savedId,
-                name = cleanDisplay,
-                lastModified = System.currentTimeMillis(),
-                wordCount = 0,
-                settings = NotebookSettings(notebookName = cleanDisplay)
-            )
         }
 
-        // If no preference was saved yet, check if an existing notebook directory is already present on disk
-        val firstDir = existingRoot
-            ?.listFiles { f -> f.isDirectory }
-            ?.sortedBy { it.name.lowercase(Locale.ROOT) }
-            ?.firstOrNull()
-        if (firstDir != null) {
-            val cleanDirName = ExportSharingManager.stripNotebookPrefix(firstDir.name).trim().ifBlank { firstDir.name }
-            val settingsFile = File(firstDir, SETTINGS_FILE_NAME)
-            val rawSettings = if (settingsFile.exists()) {
-                try {
-                    NotebookSettings.fromJson(settingsFile.readText(), fallbackName = cleanDirName)
-                } catch (_: Throwable) {
-                    NotebookSettings(notebookName = cleanDirName)
-                }
-            } else {
-                NotebookSettings(notebookName = cleanDirName)
+        if (registry != null && existingRoot != null) {
+            val firstValid = registry.active.firstOrNull { entry ->
+                File(existingRoot, entry.id).let { it.exists() && it.isDirectory }
             }
-            val cleanDisplayName = ExportSharingManager.stripNotebookPrefix(
-                rawSettings.notebookName.ifBlank { cleanDirName }
-            ).trim().ifBlank { cleanDirName }
-            return Notebook(
-                id = firstDir.name,
-                name = cleanDisplayName,
-                lastModified = firstDir.lastModified(),
-                wordCount = 0,
-                settings = rawSettings.copy(notebookName = cleanDisplayName)
-            )
+            if (firstValid != null) {
+                val dir = File(existingRoot, firstValid.id)
+                val sf = File(dir, SETTINGS_FILE_NAME)
+                val rawSettings = if (sf.exists()) {
+                    runCatching { NotebookSettings.fromJson(sf.readText(), fallbackName = firstValid.name) }
+                        .getOrElse { NotebookSettings(notebookName = firstValid.name, origin = firstValid.origin) }
+                } else {
+                    NotebookSettings(notebookName = firstValid.name, origin = firstValid.origin)
+                }
+                return Notebook(
+                    id = firstValid.id,
+                    name = rawSettings.notebookName.ifBlank { firstValid.name },
+                    lastModified = dir.lastModified(),
+                    wordCount = 0,
+                    settings = rawSettings,
+                    isPlaceholder = false,
+                    origin = firstValid.origin
+                )
+            }
         }
 
-        return Notebook(
-            id = DEFAULT_NOTEBOOK_ID,
-            name = DEFAULT_NOTEBOOK_ID,
-            lastModified = System.currentTimeMillis(),
-            wordCount = 0,
-            settings = NotebookSettings(notebookName = DEFAULT_NOTEBOOK_ID)
-        )
+        return createPlaceholderNotebook()
     }
 
     /**
-     * Lists all Primary notebooks found in the root directory.
-     * Strips any "Notebook_" prefix and duplicate suffixes (`_1`, `_2`, `(2)`) so in-app titles remain clean,
-     * deduplicates identical notebooks, and orders them consistently (active notebook first, then clean alphabetical order)
-     * across both the Main Screen dropdown menu and the Notebook Manager Primary tab.
+     * Lists ONLY saved active notebooks tracked in the authoritative registry whose directories exist.
+     * Leftover directories, stale JSONs, exports, and backups never become active notebooks.
+     * Returns an empty list when no saved notebooks exist (UI shows the empty "Deklo" placeholder).
      */
     @Synchronized
     fun listAllNotebooks(): List<Notebook> {
         ensureInitialized()
         val root = getRootDirectory()
-        val dirs = try {
-            root.listFiles { file -> file.isDirectory } ?: emptyArray()
-        } catch (_: Throwable) {
-            emptyArray()
+        val registry = loadOrCreateRegistryLocked()
+        val activePrefId = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)
+
+        val validEntries = mutableListOf<RegistryActiveEntry>()
+        var registryDirty = false
+        for (entry in registry.active) {
+            val folder = File(root, entry.id)
+            if (folder.exists() && folder.isDirectory) {
+                validEntries.add(entry)
+            } else {
+                registryDirty = true
+            }
+        }
+        if (registryDirty) {
+            registry.active.clear()
+            registry.active.addAll(validEntries)
+            saveRegistryLocked(registry)
         }
 
-        if (dirs.size > 1 && dirs.any { it.name.startsWith(ExportSharingManager.NOTEBOOK_FILE_PREFIX, ignoreCase = true) }) {
-            consolidateDuplicateNotebookDirectories(root, getSystemBackupsDirectory())
-        }
-
-        val cleanedDirs = try {
-            root.listFiles { file -> file.isDirectory } ?: emptyArray()
-        } catch (_: Throwable) {
-            emptyArray()
-        }
-
-        val unsuffixedBaseNames = cleanedDirs.mapNotNull { dir ->
-            val withoutPrefix = ExportSharingManager.stripNotebookPrefix(dir.name).trim()
-            if (!duplicateSuffixRegex.containsMatchIn(withoutPrefix)) {
-                withoutPrefix.lowercase(Locale.ROOT)
-            } else null
-        }.toSet()
-
-        var list = cleanedDirs.mapNotNull { dir ->
+        return validEntries.mapNotNull { entry ->
             try {
-                val unprefixedDirName = ExportSharingManager.stripNotebookPrefix(dir.name).trim().ifBlank { dir.name }
-                val strippedDirBase = stripDuplicateNotebookSuffix(unprefixedDirName)
-                val cleanDirName = if (
-                    duplicateSuffixRegex.containsMatchIn(unprefixedDirName) &&
-                    unsuffixedBaseNames.contains(strippedDirBase.lowercase(Locale.ROOT))
-                ) {
-                    strippedDirBase.ifBlank { unprefixedDirName }
-                } else {
-                    unprefixedDirName
-                }
-
+                val dir = File(root, entry.id)
                 val settingsFile = File(dir, SETTINGS_FILE_NAME)
                 val rawSettings = if (settingsFile.exists()) {
-                    NotebookSettings.fromJson(settingsFile.readText(), fallbackName = cleanDirName)
+                    NotebookSettings.fromJson(settingsFile.readText(), fallbackName = entry.name)
                 } else {
-                    NotebookSettings(notebookName = cleanDirName)
+                    NotebookSettings(notebookName = entry.name, origin = entry.origin)
                 }
-                val rawDisplay = ExportSharingManager.stripNotebookPrefix(
-                    rawSettings.notebookName.ifBlank { cleanDirName }
-                ).trim().ifBlank { cleanDirName }
-                val strippedDisplayBase = stripDuplicateNotebookSuffix(rawDisplay)
-                val cleanDisplayName = if (
-                    duplicateSuffixRegex.containsMatchIn(rawDisplay) &&
-                    rawSettings.notebookName.trim().equals(dir.name.trim(), ignoreCase = true) &&
-                    unsuffixedBaseNames.contains(strippedDisplayBase.lowercase(Locale.ROOT))
-                ) {
-                    strippedDisplayBase.ifBlank { rawDisplay }
-                } else {
-                    rawDisplay
-                }
-                val settings = rawSettings.copy(notebookName = cleanDisplayName)
+                val displayName = rawSettings.notebookName.trim().ifBlank { entry.name }
+                val settings = rawSettings.copy(notebookName = displayName, origin = entry.origin)
 
                 val historyFile = File(dir, HISTORY_FILE_NAME)
                 val wordCount = if (historyFile.exists()) {
@@ -839,369 +1101,435 @@ class NotebookRepository(private val context: Context) {
                 } else 0
 
                 Notebook(
-                    id = dir.name,
-                    name = cleanDisplayName,
+                    id = entry.id,
+                    name = displayName,
                     lastModified = maxOf(dir.lastModified(), settingsFile.lastModified(), historyFile.lastModified()),
                     wordCount = wordCount,
-                    settings = settings
+                    settings = settings,
+                    isPlaceholder = false,
+                    origin = entry.origin
                 )
             } catch (e: Exception) {
-                Log.e(TAG, "Error reading notebook directory: ${dir.name}", e)
+                Log.e(TAG, "Error reading notebook ${entry.id}", e)
                 null
             }
-        }
-
-        if (list.isEmpty()) {
-            isInitialized = false
-            ensureInitialized()
-            val recheckedDirs = try {
-                root.listFiles { file -> file.isDirectory } ?: emptyArray()
-            } catch (_: Throwable) {
-                emptyArray()
-            }
-            list = recheckedDirs.mapNotNull { dir ->
-                try {
-                    val settingsFile = File(dir, SETTINGS_FILE_NAME)
-                    val settings = if (settingsFile.exists()) {
-                        NotebookSettings.fromJson(settingsFile.readText(), fallbackName = dir.name)
-                    } else {
-                        NotebookSettings(notebookName = dir.name)
-                    }
-                    val cleanDisplayName = ExportSharingManager.stripNotebookPrefix(settings.notebookName.ifBlank { dir.name })
-                        .trim().ifBlank { dir.name }
-                    Notebook(
-                        id = dir.name,
-                        name = cleanDisplayName,
-                        lastModified = dir.lastModified(),
-                        wordCount = 0,
-                        settings = settings.copy(notebookName = cleanDisplayName)
-                    )
-                } catch (_: Throwable) {
-                    null
-                }
-            }
-        }
-
-        // Defensive deduplication by exact display name (or auto-suffixed duplicate when unsuffixed base exists)
-        val activePrefId = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)
-        val exactDisplayNames = list.map { it.name.trim().lowercase(Locale.ROOT) }.toSet()
-        val deduplicatedList = list
-            .groupBy { nb ->
-                val rawKey = nb.name.trim()
-                val strippedKey = stripDuplicateNotebookSuffix(rawKey).trim()
-                if (
-                    duplicateSuffixRegex.containsMatchIn(rawKey) &&
-                    nb.id.equals(rawKey, ignoreCase = true) &&
-                    exactDisplayNames.contains(strippedKey.lowercase(Locale.ROOT))
-                ) {
-                    strippedKey.lowercase(Locale.ROOT)
-                } else {
-                    rawKey.lowercase(Locale.ROOT)
-                }
-            }
-            .values
-            .mapNotNull { candidates ->
-                if (candidates.size == 1) candidates.first()
-                else candidates.maxByOrNull { nb ->
-                    val activeScore = if (nb.id == activePrefId) 1_000_000_000L else 0L
-                    val unsuffixedScore = if (!duplicateSuffixRegex.containsMatchIn(nb.id)) 50_000_000L else 0L
-                    val unprefixedScore = if (!nb.id.startsWith(ExportSharingManager.NOTEBOOK_FILE_PREFIX, ignoreCase = true)) 10_000_000L else 0L
-                    activeScore + unsuffixedScore + unprefixedScore + nb.wordCount.toLong() * 1000L + (nb.lastModified / 1000L)
-                }
-            }
-            .sortedWith(
-                compareByDescending<Notebook> { it.id == activePrefId }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
-            )
-
-        return if (deduplicatedList.isEmpty()) {
-            listOf(
-                Notebook(
-                    id = DEFAULT_NOTEBOOK_ID,
-                    name = DEFAULT_NOTEBOOK_ID,
-                    lastModified = System.currentTimeMillis(),
-                    wordCount = 0,
-                    settings = NotebookSettings(notebookName = DEFAULT_NOTEBOOK_ID)
-                )
-            )
-        } else {
-            deduplicatedList
-        }
+        }.sortedWith(
+            compareByDescending<Notebook> { it.id == activePrefId }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name.trim() }
+        )
     }
 
-    fun getActiveNotebook(): Notebook {
-        val activeId = getActiveNotebookId()
+    @Synchronized
+    fun getActiveNotebookOrNull(): Notebook? {
+        ensureInitialized()
         val all = listAllNotebooks()
-        val resolved = all.find { it.id == activeId }
-            ?: all.find { it.id.equals(activeId, ignoreCase = true) }
-            ?: all.firstOrNull()
-            ?: Notebook(
-                id = DEFAULT_NOTEBOOK_ID,
-                name = DEFAULT_NOTEBOOK_ID,
-                lastModified = System.currentTimeMillis(),
-                wordCount = 0,
-                settings = NotebookSettings(notebookName = DEFAULT_NOTEBOOK_ID)
-            )
+        if (all.isEmpty()) {
+            prefs.edit()
+                .remove(PREF_ACTIVE_NOTEBOOK)
+                .remove(PREF_ACTIVE_NOTEBOOK_NAME)
+                .apply()
+            activeIdChanges.value = PLACEHOLDER_NOTEBOOK_ID
+            return null
+        }
+        val activeId = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)
+        val resolved = all.find { it.id == activeId } ?: all.first()
         prefs.edit()
             .putString(PREF_ACTIVE_NOTEBOOK, resolved.id)
             .putString(PREF_ACTIVE_NOTEBOOK_NAME, resolved.name)
             .apply()
+        activeIdChanges.value = resolved.id
         return resolved
     }
 
+    @Synchronized
+    fun getDisplayActiveNotebook(): Notebook = getActiveNotebookOrNull() ?: createPlaceholderNotebook()
+
+    @Synchronized
+    fun getActiveNotebook(): Notebook = getDisplayActiveNotebook()
+
     /**
-     * Creates a new notebook directory with settings.json and empty history.json,
-     * writes `Notebooks/Notebook_<Name>.json` and `System_Backups/Notebook_<Name>.json`,
-     * and preserves active AI/language/export settings so UI balance is never disrupted.
+     * Resolves duplicate display names by adding the first available leading numeric prefix
+     * (e.g., "2 · A1.1", "3 · A1.1") compared after trimming whitespace and ignoring case.
+     */
+    fun formatDuplicateNotebookName(
+        requestedName: String,
+        activeNotebooks: List<Notebook> = listAllNotebooks()
+    ): String {
+        val base = ExportSharingManager.stripNotebookPrefix(requestedName.trim()).trim().ifBlank { "Neues Notizbuch" }
+        val existingLower = activeNotebooks.map { it.name.trim().lowercase(Locale.ROOT) }.toSet()
+        if (!existingLower.contains(base.lowercase(Locale.ROOT))) {
+            return base
+        }
+        var counter = 2
+        while (true) {
+            val candidate = "$counter · $base"
+            if (!existingLower.contains(candidate.lowercase(Locale.ROOT))) {
+                return candidate
+            }
+            counter++
+        }
+    }
+
+    private fun generateImmutableNotebookId(): String {
+        val root = getRootDirectory()
+        val registry = loadOrCreateRegistryLocked()
+        val existingIds = registry.active.map { it.id }.toSet()
+        while (true) {
+            val candidate = "nb_${java.util.UUID.randomUUID().toString().replace("-", "").take(12)}"
+            if (candidate !in existingIds && !File(root, candidate).exists()) {
+                return candidate
+            }
+        }
+    }
+
+    /**
+     * Creates a new notebook with a stable internal ID and isolated directory,
+     * applying the leading numeric prefix rule if another active notebook shares the name.
      */
     @Synchronized
     fun createNotebook(
         name: String,
         initialThemeColorId: String = "Schiefer",
         themeMode: String = "auto",
-        baseSettings: NotebookSettings? = null
+        baseSettings: NotebookSettings? = null,
+        origin: NotebookOrigin = NotebookOrigin.USER_CREATED
     ): Notebook {
         ensureInitialized()
         val root = getRootDirectory()
+        val existingActive = listAllNotebooks()
         val inheritedSettings = baseSettings ?: runCatching {
             val currentActiveId = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)
-            if (!currentActiveId.isNullOrBlank()) loadNotebookSettings(currentActiveId) else null
+            if (!isPlaceholderId(currentActiveId) && existingActive.any { it.id == currentActiveId }) {
+                loadNotebookSettings(currentActiveId!!)
+            } else null
         }.getOrNull()
 
-        val rawDisplay = ExportSharingManager.stripNotebookPrefix(name.trim()).ifBlank { "Neues Notizbuch" }
-        val existingNotebooks = listAllNotebooks()
-        val existingDisplayNames = existingNotebooks.map { it.name.trim().lowercase(Locale.ROOT) }.toSet()
-
-        var finalDisplay = rawDisplay
-        var nameCounter = 2
-        while (existingDisplayNames.contains(finalDisplay.lowercase(Locale.ROOT))) {
-            finalDisplay = "$rawDisplay $nameCounter"
-            nameCounter++
+        val finalDisplay = formatDuplicateNotebookName(name, existingActive)
+        val notebookId = generateImmutableNotebookId()
+        val folder = File(root, notebookId)
+        if (!folder.mkdirs() && !folder.isDirectory) {
+            throw java.io.IOException("Could not create notebook directory for $finalDisplay")
         }
 
-        val cleanBase = sanitizeFileName(finalDisplay).ifBlank { "Neues_Notizbuch" }
-        var folderName = cleanBase
-        var folderCounter = 2
-        while (File(root, folderName).exists()) {
-            folderName = "$cleanBase $folderCounter"
-            if (!existingDisplayNames.contains("$rawDisplay $folderCounter".lowercase(Locale.ROOT)) && finalDisplay == rawDisplay) {
-                finalDisplay = "$rawDisplay $folderCounter"
-            }
-            folderCounter++
-        }
-
-        val folder = File(root, folderName)
-        folder.mkdirs()
-
+        val effectiveThemeColor = initialThemeColorId.ifBlank { inheritedSettings?.themeColorId ?: "Dunkelblau" }
+        val effectiveThemeMode = themeMode.ifBlank { inheritedSettings?.themeMode ?: "auto" }
         val settings = (inheritedSettings ?: NotebookSettings()).copy(
             notebookName = finalDisplay,
-            themeColorId = initialThemeColorId,
-            themeMode = themeMode
+            themeColorId = effectiveThemeColor,
+            themeMode = effectiveThemeMode,
+            origin = origin
         )
 
-        File(folder, SETTINGS_FILE_NAME).writeText(settings.toJson(), Charsets.UTF_8)
-        File(folder, HISTORY_FILE_NAME).writeText("[]", Charsets.UTF_8)
-        setActiveNotebookId(folderName)
-        syncNotebookFileToNotebooksSubfolder(folderName)
-        saveSystemBackupHistory(folderName, emptyList())
+        try {
+            writeAtomic(File(folder, SETTINGS_FILE_NAME), settings.toJson())
+            writeAtomic(File(folder, HISTORY_FILE_NAME), "[]")
 
-        val notebook = Notebook(
-            id = folderName,
-            name = settings.notebookName,
-            lastModified = System.currentTimeMillis(),
-            wordCount = 0,
-            settings = settings
-        )
+            val registry = loadOrCreateRegistryLocked()
+            val now = System.currentTimeMillis()
+            registry.active.add(
+                RegistryActiveEntry(
+                    id = notebookId,
+                    name = finalDisplay,
+                    origin = origin,
+                    createdAt = now
+                )
+            )
+            saveRegistryLocked(registry)
 
-        backupManager?.backupSingleNotebookNow(folderName)
-        return notebook
+            setActiveNotebookId(notebookId)
+            syncNotebookFileToNotebooksSubfolder(notebookId)
+            saveSystemBackupHistory(notebookId, emptyList())
+
+            val notebook = Notebook(
+                id = notebookId,
+                name = settings.notebookName,
+                lastModified = now,
+                wordCount = 0,
+                settings = settings,
+                isPlaceholder = false,
+                origin = origin
+            )
+
+            backupManager?.backupSingleNotebookNow(notebookId)
+            return notebook
+        } catch (e: Exception) {
+            runCatching { folder.deleteRecursively() }
+            val registry = loadOrCreateRegistryLocked()
+            if (registry.active.removeAll { it.id == notebookId }) {
+                saveRegistryLocked(registry)
+            }
+            throw e
+        }
     }
 
     /**
-     * Renames a notebook (both directory and display name in settings.json, plus Notebooks/Notebook_<Name>.json).
-     * Protected against nulls, blank inputs, invalid file characters, and crashes.
+     * Renames a notebook strictly by stable internal ID, rejecting duplicates (trimmed, case-insensitive)
+     * and preserving the notebook's ID, entries, settings, recent search queries, and backup association.
+     */
+    @Synchronized
+    fun renameNotebookWithResult(notebookId: String, newName: String): RenameNotebookResult {
+        ensureInitialized()
+        if (isPlaceholderId(notebookId)) {
+            return RenameNotebookResult.NotFound(notebookId)
+        }
+        val trimmedNew = ExportSharingManager.stripNotebookPrefix(newName.trim()).trim()
+        if (trimmedNew.isBlank()) {
+            return RenameNotebookResult.InvalidName
+        }
+
+        val allNotebooks = listAllNotebooks()
+        val target = allNotebooks.find { it.id == notebookId }
+            ?: return RenameNotebookResult.NotFound(notebookId)
+
+        val conflict = allNotebooks.firstOrNull {
+            it.id != target.id && it.name.trim().equals(trimmedNew, ignoreCase = true)
+        }
+        if (conflict != null) {
+            return RenameNotebookResult.DuplicateExists(trimmedNew)
+        }
+
+        return try {
+            val root = getRootDirectory()
+            val folder = File(root, target.id)
+            if (!folder.exists() || !folder.isDirectory) {
+                return RenameNotebookResult.StorageError("Notebook directory missing for ${target.id}")
+            }
+
+            val oldDisplayName = target.name
+            val settingsFile = File(folder, SETTINGS_FILE_NAME)
+            val currentSettings = if (settingsFile.exists()) {
+                runCatching { NotebookSettings.fromJson(settingsFile.readText(), fallbackName = oldDisplayName) }
+                    .getOrElse { NotebookSettings(notebookName = oldDisplayName, origin = target.origin) }
+            } else {
+                NotebookSettings(notebookName = oldDisplayName, origin = target.origin)
+            }
+            val updatedSettings = currentSettings.copy(notebookName = trimmedNew, origin = target.origin)
+            writeAtomic(settingsFile, updatedSettings.toJson())
+
+            val registry = loadOrCreateRegistryLocked()
+            val idx = registry.active.indexOfFirst { it.id == target.id }
+            if (idx >= 0) {
+                registry.active[idx] = registry.active[idx].copy(name = trimmedNew)
+                saveRegistryLocked(registry)
+            }
+
+            if (prefs.getString(PREF_ACTIVE_NOTEBOOK, null) == target.id) {
+                prefs.edit().putString(PREF_ACTIVE_NOTEBOOK_NAME, trimmedNew).apply()
+            }
+
+            val notebooksDir = getNotebooksDirectory()
+            val systemBackupsDir = getSystemBackupsDirectory()
+            val oldNotebookFileName = ExportSharingManager.buildNotebookFileName(oldDisplayName, defaultName = PLACEHOLDER_NOTEBOOK_NAME)
+            val newNotebookFileName = ExportSharingManager.buildNotebookFileName(trimmedNew, defaultName = PLACEHOLDER_NOTEBOOK_NAME)
+            val oldLegacyBackupName = "${ExportSharingManager.sanitizeFileName(oldDisplayName, defaultName = PLACEHOLDER_NOTEBOOK_NAME)}.json"
+
+            val existingBackupWords = loadSystemBackupHistory(target.id)
+            val currentPrimaryWords = loadNotebookHistoryLocalOnly(target.id)
+            val mergedBackupWords = mergeItemsCumulatively(existingBackupWords, currentPrimaryWords)
+
+            syncNotebookFileToNotebooksSubfolder(target.id)
+            saveSystemBackupHistory(target.id, mergedBackupWords)
+
+            if (!oldNotebookFileName.equals(newNotebookFileName, ignoreCase = true)) {
+                deleteJsonArtifactIfOwnedBy(notebooksDir, oldNotebookFileName, target.id, registry.active, trimmedNew)
+                deleteJsonArtifactIfOwnedBy(systemBackupsDir, oldNotebookFileName, target.id, registry.active, trimmedNew)
+            }
+            if (!oldLegacyBackupName.equals(newNotebookFileName, ignoreCase = true)) {
+                deleteJsonArtifactIfOwnedBy(systemBackupsDir, oldLegacyBackupName, target.id, registry.active, trimmedNew)
+            }
+
+            runCatching {
+                backupManager?.onNotebookRenamed(oldDisplayName, target.id)
+            }
+
+            val updatedNotebook = listAllNotebooks().find { it.id == target.id } ?: target.copy(
+                name = trimmedNew,
+                settings = updatedSettings
+            )
+            RenameNotebookResult.Success(updatedNotebook)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error renaming notebook $notebookId to '$trimmedNew'", e)
+            RenameNotebookResult.StorageError(e.localizedMessage ?: "Rename failed", e)
+        }
+    }
+
+    /**
+     * Compatibility wrapper preserving existing callers: on blank or duplicate names, leaves unchanged.
      */
     @Synchronized
     fun renameNotebook(notebookId: String, newName: String): Notebook {
+        return when (val result = renameNotebookWithResult(notebookId, newName)) {
+            is RenameNotebookResult.Success -> result.notebook
+            else -> listAllNotebooks().find { it.id == notebookId } ?: getDisplayActiveNotebook()
+        }
+    }
+
+    private fun deleteJsonArtifactIfOwnedBy(
+        dir: File,
+        fileName: String,
+        ownerNotebookId: String,
+        remainingActive: List<RegistryActiveEntry>,
+        excludeDisplayName: String? = null
+    ): Boolean {
+        val file = File(dir, fileName)
+        if (!file.exists() || !file.isFile) return true
+        return try {
+            val text = file.readText(Charsets.UTF_8).trim()
+            if (text.startsWith("{")) {
+                val obj = JSONObject(text)
+                val fileOwnerId = obj.optString("notebook_id").trim()
+                if (fileOwnerId.isNotBlank() && fileOwnerId != ownerNotebookId) {
+                    return true // Belongs to a different notebook, do NOT delete!
+                }
+            }
+            val usedByAnother = remainingActive.any {
+                it.id != ownerNotebookId &&
+                    (excludeDisplayName == null || !it.name.trim().equals(excludeDisplayName.trim(), ignoreCase = true)) &&
+                    (ExportSharingManager.buildNotebookFileName(it.name, defaultName = PLACEHOLDER_NOTEBOOK_NAME).equals(fileName, ignoreCase = true) ||
+                        "${ExportSharingManager.sanitizeFileName(it.name, defaultName = PLACEHOLDER_NOTEBOOK_NAME)}.json".equals(fileName, ignoreCase = true))
+            }
+            if (usedByAnother) return true
+            file.delete()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed deleting JSON artifact ${file.name}: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Safely deletes a notebook strictly by its stable internal ID.
+     * Never modifies another notebook's entries, settings, or backups.
+     * On active deletion, activates the next valid notebook or transitions cleanly to null
+     * (shown by UI as empty "Deklo" placeholder), even if a storage operation fails.
+     * Reports explicit [DeleteNotebookResult.StorageError] if deletion fails.
+     */
+    @Synchronized
+    fun deleteNotebookWithResult(notebookId: String): DeleteNotebookResult {
         ensureInitialized()
+        if (isPlaceholderId(notebookId)) {
+            return DeleteNotebookResult.Success(notebookId, getActiveNotebookOrNull())
+        }
+
+        val registry = loadOrCreateRegistryLocked()
+        val entry = registry.active.find { it.id == notebookId }
         val root = getRootDirectory()
-        val trimmedNew = ExportSharingManager.stripNotebookPrefix(newName.trim())
-        if (trimmedNew.isBlank()) {
-            return getActiveNotebook()
+
+        if (entry == null) {
+            val next = reconcileActiveSelectionAfterDeleteLocked(notebookId, registry)
+            return DeleteNotebookResult.Success(notebookId, next)
         }
 
-        val oldFolder = File(root, notebookId)
-        if (!oldFolder.exists() || !oldFolder.isDirectory) {
-            Log.w(TAG, "Old notebook folder $notebookId does not exist, creating directory")
-            try { oldFolder.mkdirs() } catch (_: Throwable) {}
-        }
+        val folder = File(root, entry.id)
+        val historyCacheKey = File(folder, HISTORY_FILE_NAME).absolutePath
+        wordCountCache.remove(historyCacheKey)
 
-        val cleanName = sanitizeFileName(trimmedNew).ifBlank { "Notizbuch" }
+        var storageErrorCause: Throwable? = null
+        var storageErrorMessage: String? = null
 
-        val oldSettingsFile = File(oldFolder, SETTINGS_FILE_NAME)
-        val oldDisplayName = if (oldSettingsFile.exists()) {
+        val primaryDeleted = if (folder.exists()) {
             try {
-                ExportSharingManager.stripNotebookPrefix(
-                    NotebookSettings.fromJson(oldSettingsFile.readText(), fallbackName = notebookId).notebookName
-                ).ifBlank { notebookId }
-            } catch (_: Throwable) { notebookId }
-        } else notebookId
-
-        // Attempt folder rename if new clean name differs and does not collide
-        val targetFolder = if (cleanName != oldFolder.name && !File(root, cleanName).exists()) {
-            val newFile = File(root, cleanName)
-            val renamed = try {
-                oldFolder.renameTo(newFile)
-            } catch (e: Throwable) {
-                Log.w(TAG, "Failed to rename folder from ${oldFolder.name} to $cleanName", e)
+                val custom = deleteNotebookDirOverride
+                val ok = if (custom != null) custom(folder) else (folder.deleteRecursively() && !folder.exists())
+                if (!ok) {
+                    storageErrorMessage = "Failed to delete notebook directory for ${entry.name}"
+                }
+                ok
+            } catch (t: Throwable) {
+                storageErrorCause = t
+                storageErrorMessage = t.localizedMessage ?: "Failed to delete notebook directory"
                 false
             }
-            if (renamed) {
-                if (getActiveNotebookId() == notebookId) {
-                    setActiveNotebookId(cleanName)
-                }
-                newFile
-            } else {
-                oldFolder
-            }
         } else {
-            oldFolder
+            true
         }
 
-        val effectiveId = targetFolder.name
-        val settingsFile = File(targetFolder, SETTINGS_FILE_NAME)
-        val currentSettings = if (settingsFile.exists()) {
-            try {
-                NotebookSettings.fromJson(settingsFile.readText(), fallbackName = trimmedNew)
-            } catch (_: Throwable) {
-                NotebookSettings(notebookName = trimmedNew)
-            }
-        } else {
-            NotebookSettings(notebookName = trimmedNew)
-        }
+        val remainingActive = registry.active.filterNot { it.id == entry.id }
 
-        val updatedSettings = currentSettings.copy(notebookName = trimmedNew)
-        try {
-            settingsFile.writeText(updatedSettings.toJson())
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to write updated settings.json on rename", e)
-        }
-
-        // Update Notebooks/Notebook_<Name>.json and System_Backups/Notebook_<Name>.json on rename
-        try {
+        if (primaryDeleted) {
             val notebooksDir = getNotebooksDirectory()
+            val nbFileName = ExportSharingManager.buildNotebookFileName(entry.name, defaultName = PLACEHOLDER_NOTEBOOK_NAME)
+            val legacyFileName = "${ExportSharingManager.sanitizeFileName(entry.name, defaultName = PLACEHOLDER_NOTEBOOK_NAME)}.json"
+            val mirrorDeleted = deleteJsonArtifactIfOwnedBy(notebooksDir, nbFileName, entry.id, remainingActive) &&
+                deleteJsonArtifactIfOwnedBy(notebooksDir, legacyFileName, entry.id, remainingActive)
+            if (!mirrorDeleted && storageErrorMessage == null) {
+                storageErrorMessage = "Deleted notebook folder but failed cleaning mirror file"
+            }
+
+            // Clean internal system backup copy ONLY for this deleted notebook ID, without touching others
             val systemBackupsDir = getSystemBackupsDirectory()
-            val oldNotebookFileName = ExportSharingManager.buildNotebookFileName(oldDisplayName, defaultName = DEFAULT_NOTEBOOK_ID)
-            val newNotebookFileName = ExportSharingManager.buildNotebookFileName(trimmedNew, defaultName = DEFAULT_NOTEBOOK_ID)
-            val oldLegacyBackupName = "${ExportSharingManager.sanitizeFileName(oldDisplayName, defaultName = DEFAULT_NOTEBOOK_ID)}.json"
+            deleteJsonArtifactIfOwnedBy(systemBackupsDir, nbFileName, entry.id, remainingActive)
+            deleteJsonArtifactIfOwnedBy(systemBackupsDir, legacyFileName, entry.id, remainingActive)
 
-            // Preserve cumulative backup words in System_Backups/ across rename
-            val existingBackupWords = loadSystemBackupHistoryByName(oldDisplayName)
-            val currentPrimaryWords = loadNotebookHistoryLocalOnly(effectiveId)
-            val mergedBackupWords = mergeItemsCumulatively(existingBackupWords, currentPrimaryWords)
-
-            syncNotebookFileToNotebooksSubfolder(effectiveId)
-            saveSystemBackupHistory(effectiveId, mergedBackupWords)
-
-            if (!oldNotebookFileName.equals(newNotebookFileName, ignoreCase = true)) {
-                File(notebooksDir, oldNotebookFileName).delete()
-                File(systemBackupsDir, oldNotebookFileName).delete()
+            runCatching {
+                backupManager?.onNotebookDeleted(entry.name, entry.id)
             }
-            if (!oldLegacyBackupName.equals(newNotebookFileName, ignoreCase = true)) {
-                File(systemBackupsDir, oldLegacyBackupName).delete()
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Failed updating Notebooks/ file on rename", e)
         }
 
-        try {
-            backupManager?.onNotebookRenamed(oldDisplayName, effectiveId)
-        } catch (e: Throwable) {
-            Log.w(TAG, "Failed to mirror notebook rename in backup manager", e)
+        // Remove deleted entry from active registry and ensure it can never reappear as a phantom
+        // even if the underlying directory failed to delete cleanly on disk.
+        registry.active.removeAll { it.id == entry.id }
+        val fp = "dir:${entry.id}"
+        if (!primaryDeleted && registry.cleanedPhantoms.none { it.fingerprint == fp }) {
+            registry.cleanedPhantoms.add(
+                RegistryPhantomRecord(
+                    fingerprint = fp,
+                    type = "failed_delete_dir",
+                    originalPath = folder.absolutePath
+                )
+            )
+        }
+        saveRegistryLocked(registry)
+
+        val nextActive = reconcileActiveSelectionAfterDeleteLocked(entry.id, registry)
+
+        return if (storageErrorMessage == null) {
+            DeleteNotebookResult.Success(deletedId = entry.id, nextActiveNotebook = nextActive)
+        } else {
+            DeleteNotebookResult.StorageError(
+                deletedId = entry.id,
+                nextActiveNotebook = nextActive,
+                message = storageErrorMessage,
+                cause = storageErrorCause
+            )
+        }
+    }
+
+    private fun reconcileActiveSelectionAfterDeleteLocked(
+        deletedId: String,
+        registry: NotebookRegistry
+    ): Notebook? {
+        val root = getRootDirectory()
+        val currentActivePref = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)
+        val remaining = listAllNotebooks()
+
+        if (remaining.isEmpty()) {
+            prefs.edit()
+                .remove(PREF_ACTIVE_NOTEBOOK)
+                .remove(PREF_ACTIVE_NOTEBOOK_NAME)
+                .commit()
+            activeIdChanges.value = PLACEHOLDER_NOTEBOOK_ID
+            return null
         }
 
-        return listAllNotebooks().find { it.id == effectiveId } ?: getActiveNotebook()
+        val currentStillValid = remaining.find {
+            it.id == currentActivePref && it.id != deletedId && File(root, it.id).let { f -> f.exists() && f.isDirectory }
+        }
+        val chosen = currentStillValid ?: remaining.first()
+        prefs.edit()
+            .putString(PREF_ACTIVE_NOTEBOOK, chosen.id)
+            .putString(PREF_ACTIVE_NOTEBOOK_NAME, chosen.name)
+            .commit()
+        activeIdChanges.value = chosen.id
+        return chosen
     }
 
     /**
      * Deletes a notebook and its directory completely.
-     * Supports deleting any notebook (even the last remaining one, in which case
-     * a fresh empty default "Allgemein" notebook is automatically created and activated).
+     * Supports deleting any notebook (even the last remaining one, transitioning cleanly to null / empty "Deklo" placeholder).
      */
     @Synchronized
     fun deleteNotebook(notebookId: String): Boolean {
-        ensureInitialized()
-        val root = getRootDirectory()
-        val all = listAllNotebooks()
-        val targetNb = all.find { it.id == notebookId }
-            ?: all.find { it.name.equals(notebookId, ignoreCase = true) }
-        val effectiveId = targetNb?.id ?: notebookId
-        val nbName = targetNb?.name ?: ExportSharingManager.stripNotebookPrefix(notebookId).ifBlank { notebookId }
-        val prevSettings = runCatching { loadNotebookSettings(effectiveId) }.getOrNull()
-
-        val folder = File(root, effectiveId)
-        if (folder.exists()) {
-            folder.deleteRecursively()
-        }
-
-        // Also clean up any duplicate directory in root whose settings.notebookName matches nbName
-        try {
-            root.listFiles { f -> f.isDirectory }?.forEach { dir ->
-                val sf = File(dir, SETTINGS_FILE_NAME)
-                val dirNbName = if (sf.exists()) {
-                    runCatching { NotebookSettings.fromJson(sf.readText(), fallbackName = dir.name).notebookName }.getOrDefault(dir.name)
-                } else dir.name
-                if (dir.name.equals(effectiveId, ignoreCase = true) ||
-                    ExportSharingManager.stripNotebookPrefix(dirNbName).trim().equals(nbName.trim(), ignoreCase = true)
-                ) {
-                    dir.deleteRecursively()
-                }
-            }
-        } catch (_: Throwable) {}
-
-        try {
-            val notebooksDir = getNotebooksDirectory()
-            val systemBackupsDir = getSystemBackupsDirectory()
-            val nbFileName = ExportSharingManager.buildNotebookFileName(nbName, defaultName = DEFAULT_NOTEBOOK_ID)
-            val legacyFileName = "${ExportSharingManager.sanitizeFileName(nbName, defaultName = DEFAULT_NOTEBOOK_ID)}.json"
-            File(notebooksDir, nbFileName).delete()
-            File(notebooksDir, legacyFileName).delete()
-            File(systemBackupsDir, nbFileName).delete()
-            File(systemBackupsDir, legacyFileName).delete()
-        } catch (_: Throwable) {}
-
-        backupManager?.onNotebookDeleted(nbName)
-
-        val remainingDirs = try {
-            root.listFiles { f -> f.isDirectory } ?: emptyArray()
-        } catch (_: Throwable) {
-            emptyArray()
-        }
-
-        if (remainingDirs.isEmpty()) {
-            val defaultFolder = File(root, DEFAULT_NOTEBOOK_ID).apply { mkdirs() }
-            val defaultSettings = (prevSettings ?: NotebookSettings()).copy(
-                notebookName = DEFAULT_NOTEBOOK_ID,
-                themeColorId = prevSettings?.themeColorId?.ifBlank { "Dunkelblau" } ?: "Dunkelblau",
-                themeMode = prevSettings?.themeMode?.ifBlank { "auto" } ?: "auto"
-            )
-            try {
-                File(defaultFolder, SETTINGS_FILE_NAME).writeText(defaultSettings.toJson(), Charsets.UTF_8)
-                File(defaultFolder, HISTORY_FILE_NAME).writeText("[]", Charsets.UTF_8)
-            } catch (_: Throwable) {}
-            setActiveNotebookId(DEFAULT_NOTEBOOK_ID)
-            syncNotebookFileToNotebooksSubfolder(DEFAULT_NOTEBOOK_ID)
-            saveSystemBackupHistory(DEFAULT_NOTEBOOK_ID, emptyList())
-            backupManager?.syncClearAllPrimary(DEFAULT_NOTEBOOK_ID)
-        } else {
-            val currentActive = prefs.getString(PREF_ACTIVE_NOTEBOOK, null)
-            if (currentActive == null || currentActive.equals(effectiveId, ignoreCase = true) || !File(root, currentActive).exists()) {
-                val remaining = listAllNotebooks()
-                setActiveNotebookId(remaining.firstOrNull()?.id ?: remainingDirs.first().name)
-            }
-        }
-
-        return true
+        return deleteNotebookWithResult(notebookId) is DeleteNotebookResult.Success
     }
 
     /**
@@ -1217,8 +1545,11 @@ class NotebookRepository(private val context: Context) {
             var deleted = false
             listOf(
                 File(sysDir, fileName),
+                File(sysDir, "$fileName.bak"),
                 File(sysDir, prefixedName),
-                File(sysDir, legacyName)
+                File(sysDir, "$prefixedName.bak"),
+                File(sysDir, legacyName),
+                File(sysDir, "$legacyName.bak")
             ).forEach { target ->
                 if (target.exists() && target.isFile) {
                     if (target.delete()) deleted = true
@@ -1232,15 +1563,18 @@ class NotebookRepository(private val context: Context) {
     }
 
     /**
-     * Saves settings for the currently active notebook.
+     * Saves settings for the currently active notebook (no-op if placeholder is active).
      */
     @Synchronized
     fun saveActiveSettings(settings: NotebookSettings): Boolean {
-        return saveNotebookSettings(getActiveNotebookId(), settings)
+        val activeId = getActiveNotebookId()
+        if (isPlaceholderId(activeId)) return false
+        return saveNotebookSettings(activeId, settings)
     }
 
     @Synchronized
     fun loadNotebookSettings(notebookId: String): NotebookSettings {
+        if (isPlaceholderId(notebookId)) return NotebookSettings(notebookName = PLACEHOLDER_NOTEBOOK_NAME, origin = NotebookOrigin.APP_PLACEHOLDER)
         val cleanFallback = ExportSharingManager.stripNotebookPrefix(notebookId).ifBlank { notebookId }
         val folder = File(getRootDirectory(), notebookId)
         val file = File(folder, SETTINGS_FILE_NAME)
@@ -1248,7 +1582,7 @@ class NotebookRepository(private val context: Context) {
         return try {
             val parsed = NotebookSettings.fromJson(file.readText(), fallbackName = cleanFallback)
             parsed.copy(
-                notebookName = ExportSharingManager.stripNotebookPrefix(parsed.notebookName).ifBlank { cleanFallback }
+                notebookName = parsed.notebookName.trim().ifBlank { cleanFallback }
             )
         } catch (e: Exception) {
             Log.e(TAG, "Error loading notebook settings for $notebookId", e)
@@ -1258,15 +1592,15 @@ class NotebookRepository(private val context: Context) {
 
     @Synchronized
     fun saveNotebookSettings(notebookId: String, settings: NotebookSettings): Boolean {
+        if (isPlaceholderId(notebookId)) return false
+        val existingEntry = loadOrCreateRegistryLocked().active.find { it.id == notebookId } ?: return false
         return try {
-            val cleanName = ExportSharingManager.stripNotebookPrefix(settings.notebookName).ifBlank {
-                ExportSharingManager.stripNotebookPrefix(notebookId).ifBlank { DEFAULT_NOTEBOOK_ID }
-            }
-            val cleanSettings = settings.copy(notebookName = cleanName)
+            val cleanName = settings.notebookName.trim().ifBlank { existingEntry.name }
+            val cleanSettings = settings.copy(notebookName = cleanName, origin = existingEntry.origin)
             val folder = File(getRootDirectory(), notebookId)
-            folder.mkdirs()
+            if (!folder.exists() || !folder.isDirectory) return false
             val file = File(folder, SETTINGS_FILE_NAME)
-            file.writeText(cleanSettings.toJson())
+            writeAtomic(file, cleanSettings.toJson())
             syncNotebookFileToNotebooksSubfolder(notebookId)
             backupManager?.scheduleBackup(notebookId)
             true
@@ -1347,6 +1681,7 @@ class NotebookRepository(private val context: Context) {
      * Resolves the display name of a notebook by ID without triggering full recursive initialization.
      */
     private fun resolveCleanNotebookDisplayName(notebookId: String): String {
+        if (isPlaceholderId(notebookId)) return PLACEHOLDER_NOTEBOOK_NAME
         val folder = File(getRootDirectory(), notebookId)
         val settingsFile = File(folder, SETTINGS_FILE_NAME)
         val rawName = if (settingsFile.exists()) {
@@ -1358,14 +1693,14 @@ class NotebookRepository(private val context: Context) {
         } else {
             notebookId
         }
-        return ExportSharingManager.stripNotebookPrefix(rawName.ifBlank { notebookId }).ifBlank { DEFAULT_NOTEBOOK_ID }
+        return rawName.trim().ifBlank { PLACEHOLDER_NOTEBOOK_NAME }
     }
 
     private fun loadSystemBackupHistoryByName(displayName: String): List<WordHistoryEntity> {
-        val cleanName = ExportSharingManager.stripNotebookPrefix(displayName).ifBlank { DEFAULT_NOTEBOOK_ID }
+        val cleanName = ExportSharingManager.stripNotebookPrefix(displayName).ifBlank { PLACEHOLDER_NOTEBOOK_NAME }
         val sysDir = getSystemBackupsDirectory()
-        val prefixedFile = File(sysDir, ExportSharingManager.buildNotebookFileName(cleanName, defaultName = DEFAULT_NOTEBOOK_ID))
-        val legacyFile = File(sysDir, "${ExportSharingManager.sanitizeFileName(cleanName, defaultName = DEFAULT_NOTEBOOK_ID)}.json")
+        val prefixedFile = File(sysDir, ExportSharingManager.buildNotebookFileName(cleanName, defaultName = PLACEHOLDER_NOTEBOOK_NAME))
+        val legacyFile = File(sysDir, "${ExportSharingManager.sanitizeFileName(cleanName, defaultName = PLACEHOLDER_NOTEBOOK_NAME)}.json")
         val targetFile = when {
             prefixedFile.exists() && prefixedFile.length() > 0L -> prefixedFile
             legacyFile.exists() && legacyFile.length() > 0L -> legacyFile
@@ -1390,11 +1725,27 @@ class NotebookRepository(private val context: Context) {
 
     /**
      * Loads the cumulative internal backup history for a notebook from `System_Backups/Notebook_<Name>.json`
-     * (with fallback to legacy `System_Backups/<Name>.json`).
+     * (matching by notebook_id when available, with fallback to display name).
      */
     @Synchronized
     fun loadSystemBackupHistory(notebookId: String = getActiveNotebookId()): List<WordHistoryEntity> {
+        if (isPlaceholderId(notebookId)) return emptyList()
         val cleanName = resolveCleanNotebookDisplayName(notebookId)
+        val sysDir = getSystemBackupsDirectory()
+        val expectedById = runCatching {
+            sysDir.listFiles { f -> f.isFile && f.name.endsWith(".json", ignoreCase = true) && !f.name.startsWith(".") }
+                ?.firstOrNull { file ->
+                    val txt = runCatching { file.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+                    txt.startsWith("{") && runCatching { JSONObject(txt).optString("notebook_id") == notebookId }.getOrDefault(false)
+                }
+        }.getOrNull()
+        if (expectedById != null) {
+            return runCatching {
+                val root = JSONObject(expectedById.readText(Charsets.UTF_8))
+                val arr = root.optJSONArray("words") ?: root.optJSONArray("history")
+                if (arr != null) parseJsonHistory(arr.toString()) else emptyList()
+            }.getOrElse { emptyList() }
+        }
         return loadSystemBackupHistoryByName(cleanName)
     }
 
@@ -1403,12 +1754,14 @@ class NotebookRepository(private val context: Context) {
      */
     @Synchronized
     fun saveSystemBackupHistory(notebookId: String, items: List<WordHistoryEntity>): Boolean {
+        if (isPlaceholderId(notebookId)) return false
         return try {
             val cleanName = resolveCleanNotebookDisplayName(notebookId)
             val settings = loadNotebookSettings(notebookId).copy(notebookName = cleanName)
             val serializedWords = serializeHistoryToJson(items)
             val jsonObj = JSONObject().apply {
                 put("version", 2)
+                put("notebook_id", notebookId)
                 put("notebook_name", cleanName)
                 put("notebookName", cleanName)
                 put("exported_at", System.currentTimeMillis())
@@ -1417,7 +1770,7 @@ class NotebookRepository(private val context: Context) {
                 put("history", serializedWords)
             }
             val sysDir = getSystemBackupsDirectory()
-            val fileName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = DEFAULT_NOTEBOOK_ID)
+            val fileName = ExportSharingManager.buildNotebookFileName(cleanName, defaultName = PLACEHOLDER_NOTEBOOK_NAME)
             val targetFile = File(sysDir, fileName)
             writeAtomic(targetFile, jsonObj.toString(2))
             true
@@ -1432,15 +1785,14 @@ class NotebookRepository(private val context: Context) {
      */
     @Synchronized
     fun syncInternalBackupCumulatively(notebookId: String, incomingItems: List<WordHistoryEntity>, editedTranslationKey: String? = null) {
-        if (incomingItems.isEmpty()) return
+        if (isPlaceholderId(notebookId) || incomingItems.isEmpty()) return
         val existingBackup = loadSystemBackupHistory(notebookId)
         val merged = mergeItemsCumulatively(existingBackup, incomingItems, editedTranslationKey)
         saveSystemBackupHistory(notebookId, merged)
     }
 
     /**
-     * Deletes a single specific entry from the internal system backup `System_Backups/Notebook_<Name>.json`
-     * (and any legacy `System_Backups/<Name>.json` archive).
+     * Deletes a single specific entry from the internal system backup `System_Backups/Notebook_<Name>.json`.
      */
     @Synchronized
     private fun deleteFromInternalSystemBackup(
@@ -1449,6 +1801,7 @@ class NotebookRepository(private val context: Context) {
         word: String? = null,
         type: String? = null
     ) {
+        if (isPlaceholderId(notebookId)) return
         try {
             val existingBackup = loadSystemBackupHistory(notebookId).toMutableList()
             if (existingBackup.isEmpty()) return
@@ -1466,11 +1819,13 @@ class NotebookRepository(private val context: Context) {
     }
 
     /**
-     * Loads the search history items for the active notebook.
+     * Loads the search history items for the active notebook (empty when placeholder is active).
      */
     @Synchronized
     fun loadActiveHistory(): List<WordHistoryEntity> {
-        return loadNotebookHistory(getActiveNotebookId())
+        val activeId = getActiveNotebookId()
+        if (isPlaceholderId(activeId)) return emptyList()
+        return loadNotebookHistory(activeId)
     }
 
     /**
@@ -1478,6 +1833,7 @@ class NotebookRepository(private val context: Context) {
      */
     @Synchronized
     fun loadNotebookHistoryLocalOnly(notebookId: String): List<WordHistoryEntity> {
+        if (isPlaceholderId(notebookId)) return emptyList()
         val folder = File(getRootDirectory(), notebookId)
         val file = File(folder, HISTORY_FILE_NAME)
         if (file.exists() || File(file.path + ".bak").exists()) {
@@ -1489,19 +1845,6 @@ class NotebookRepository(private val context: Context) {
                 emptyList()
             }
         }
-
-        try {
-            val cleanName = resolveCleanNotebookDisplayName(notebookId)
-            val nbFile = File(getNotebooksDirectory(), ExportSharingManager.buildNotebookFileName(cleanName, defaultName = DEFAULT_NOTEBOOK_ID))
-            if (nbFile.exists() && nbFile.length() > 0L) {
-                val rootObj = JSONObject(nbFile.readText())
-                val arr = rootObj.optJSONArray("words") ?: rootObj.optJSONArray("history")
-                if (arr != null) {
-                    return parseJsonHistory(arr.toString())
-                }
-            }
-        } catch (_: Exception) {}
-
         return emptyList()
     }
 
@@ -1511,8 +1854,9 @@ class NotebookRepository(private val context: Context) {
      */
     @Synchronized
     fun saveNotebookHistoryLocalOnly(notebookId: String, items: List<WordHistoryEntity>): Boolean {
+        if (isPlaceholderId(notebookId)) return false
         val folder = File(getRootDirectory(), notebookId)
-        folder.mkdirs()
+        if (!folder.exists() || !folder.isDirectory) return false
         val file = File(folder, HISTORY_FILE_NAME)
         return try {
             val jsonArray = serializeHistoryToJson(items)
@@ -1528,12 +1872,14 @@ class NotebookRepository(private val context: Context) {
     }
 
     private fun commitHistory(notebookId: String, items: List<WordHistoryEntity>): Boolean {
+        if (isPlaceholderId(notebookId)) return false
         backupManager?.commitPrimary(notebookId, items)
         return saveNotebookHistoryLocalOnly(notebookId, items)
     }
 
     @Synchronized
     fun loadNotebookHistory(notebookId: String): List<WordHistoryEntity> {
+        if (isPlaceholderId(notebookId)) return emptyList()
         val external = backupManager?.loadHistoryFromPrimary(notebookId) ?: return loadNotebookHistoryLocalOnly(notebookId)
         if (loadNotebookHistoryLocalOnly(notebookId) != external) {
             val cache = File(File(getRootDirectory(), notebookId), HISTORY_FILE_NAME)
@@ -1545,13 +1891,11 @@ class NotebookRepository(private val context: Context) {
 
     /**
      * Saves the search history items to the active notebook.
-     * When triggerBackup is true, also merges cumulatively into internal and external backup locations.
-     * When triggerBackup is false (e.g. during "Clear All / Leeren"), only the primary
-     * storage is updated/cleared, leaving all backup locations untouched with their historical data.
      */
     @Synchronized
     fun saveActiveHistory(items: List<WordHistoryEntity>, triggerBackup: Boolean = true): Boolean {
         val activeId = getActiveNotebookId()
+        if (isPlaceholderId(activeId)) return false
         val savedLocal = commitHistory(activeId, items)
         if (!savedLocal) return false
         if (triggerBackup && items.isNotEmpty()) {
@@ -1563,27 +1907,25 @@ class NotebookRepository(private val context: Context) {
 
     /**
      * Updates ONLY the Primary Storage for the active notebook (used by `clearHistoryByType` / partial primary clear),
-     * leaving all Backup Storages (`System_Backups/` and non-primary BackupFolders) untouched.
+     * leaving all Backup Storages untouched.
      */
     @Synchronized
     fun saveActiveHistoryPrimaryOnly(items: List<WordHistoryEntity>): Boolean {
         val activeId = getActiveNotebookId()
+        if (isPlaceholderId(activeId)) return false
         return commitHistory(activeId, items)
     }
 
-    /**
-     * Adds a truly new entry to Primary Storage and merges it cumulatively into Backup Storage.
-     * If the entry (matching word/sentence and type) ALREADY exists in Primary Storage:
-     *   - It is NOT duplicated in Primary Storage or Backup Storage.
-     *   - It stays in its original position with its original timestamp (updating manualTranslation in-place if changed).
-     */
     @Synchronized
     fun appendOrUpdateItemInActiveHistory(item: WordHistoryEntity, translationEdited: Boolean = false): Boolean {
-        return appendOrUpdateItemInNotebook(getActiveNotebookId(), item, translationEdited)
+        val activeId = getActiveNotebookId()
+        if (isPlaceholderId(activeId)) return false
+        return appendOrUpdateItemInNotebook(activeId, item, translationEdited)
     }
 
     @Synchronized
     fun appendOrUpdateItemInNotebook(notebookId: String, item: WordHistoryEntity, translationEdited: Boolean = false): Boolean {
+        if (isPlaceholderId(notebookId)) return false
         if (listAllNotebooks().none { it.id == notebookId }) return false
         val activeId = notebookId
         val items = loadNotebookHistory(notebookId).toMutableList()
@@ -1595,7 +1937,6 @@ class NotebookRepository(private val context: Context) {
         val effectiveItem: WordHistoryEntity
         val saved: Boolean
         if (existingIndex >= 0) {
-            // Item already exists in Primary Storage: keep its original position and original timestamp!
             val existing = items[existingIndex]
             val effectiveManual = if (translationEdited || item.manualTranslation.isNotBlank()) {
                 item.manualTranslation
@@ -1617,7 +1958,6 @@ class NotebookRepository(private val context: Context) {
                 saved = true
             }
         } else {
-            // Truly new entry: add to Primary Storage
             val updated = mergeItemsCumulatively(items, listOf(item))
             effectiveItem = updated.first()
             items.clear()
@@ -1627,14 +1967,12 @@ class NotebookRepository(private val context: Context) {
 
         if (!saved) return false
 
-        // Keep the system backup in sync with the committed notebook.
         try {
             syncInternalBackupCumulatively(activeId, items, targetKey.takeIf { translationEdited })
         } catch (e: Exception) {
             Log.e(TAG, "Error syncing internal system backup", e)
         }
 
-        // Sync to external Primary and Backup folders
         try {
             backupManager?.syncEntryAdded(activeId, effectiveItem, fullUpdatedItems = items, editedTranslationKey = targetKey.takeIf { translationEdited })
         } catch (e: Exception) {
@@ -1643,13 +1981,10 @@ class NotebookRepository(private val context: Context) {
         return saved
     }
 
-    /**
-     * Single-Item Deletion: deletes the specific entry from BOTH Primary Storage and ALL Backup Storages
-     * (Internal System Backup and all External Backup folders).
-     */
     @Synchronized
     fun deleteItemInActiveHistory(id: Long, word: String? = null, type: String? = null): Boolean {
         val activeId = getActiveNotebookId()
+        if (isPlaceholderId(activeId)) return false
         val items = loadActiveHistory().toMutableList()
         val removed = items.removeAll {
             ((word == null || type == null) && it.id == id) || (word != null && type != null &&
@@ -1668,23 +2003,16 @@ class NotebookRepository(private val context: Context) {
         return true
     }
 
-    /**
-     * Clears the active notebook's history from the Primary Storage ONLY ("Clear All").
-     * All Backup Storages (Internal System Backup and External Backup folders) remain completely untouched!
-     */
     @Synchronized
     fun clearActiveHistory(): Boolean {
         val activeId = getActiveNotebookId()
+        if (isPlaceholderId(activeId)) return true
         return commitHistory(activeId, emptyList())
     }
 
-    /**
-     * Promotes the internal system backup (`System_Backups/Notebook_<Name>.json`) for a notebook
-     * to become the new clean baseline for Primary Storage and all corresponding Backup Storages
-     * (Fresh Baseline Rule — no retroactive deletions from previous Primary).
-     */
     @Synchronized
     fun promoteSystemBackupToPrimary(notebookId: String = getActiveNotebookId()): List<WordHistoryEntity> {
+        if (isPlaceholderId(notebookId)) return emptyList()
         val backupBaseline = loadSystemBackupHistory(notebookId)
         commitHistory(notebookId, backupBaseline)
         saveSystemBackupHistory(notebookId, backupBaseline)
@@ -1728,6 +2056,7 @@ class NotebookRepository(private val context: Context) {
                 ).trim().ifBlank { DEFAULT_NOTEBOOK_ID }
 
                 var displayName = fallbackName
+                var storedId = ""
                 var wordCount = 0
                 var themeColorId = "Dunkelblau"
 
@@ -1738,6 +2067,7 @@ class NotebookRepository(private val context: Context) {
                     val root = JSONObject(text)
                     val arr = root.optJSONArray("words") ?: root.optJSONArray("history") ?: return@mapNotNull null
                     wordCount = arr.length()
+                    storedId = root.optString("notebook_id").trim()
                     val rawName = root.optString("notebook_name").ifBlank { root.optString("notebookName") }.trim()
                     if (rawName.isNotBlank()) {
                         displayName = ExportSharingManager.stripNotebookPrefix(rawName).trim().ifBlank { fallbackName }
@@ -1752,7 +2082,7 @@ class NotebookRepository(private val context: Context) {
 
                 BackupNotebookEntry(
                     uniqueKey = "system::${file.name}",
-                    notebookId = sanitizeFileName(displayName).ifBlank { DEFAULT_NOTEBOOK_ID },
+                    notebookId = storedId.ifBlank { sanitizeFileName(displayName).ifBlank { DEFAULT_NOTEBOOK_ID } },
                     displayName = displayName,
                     wordCount = wordCount,
                     lastModified = file.lastModified(),
@@ -1770,7 +2100,7 @@ class NotebookRepository(private val context: Context) {
 
         // Prefer prefixed `Notebook_<Name>.json` over legacy `<Name>.json` if both exist in System_Backups
         return entries
-            .groupBy { it.displayName.trim().lowercase(Locale.ROOT) }
+            .groupBy { it.notebookId.ifBlank { it.displayName.trim().lowercase(Locale.ROOT) } }
             .values
             .mapNotNull { group ->
                 group.maxByOrNull { entry ->
@@ -1828,32 +2158,28 @@ class NotebookRepository(private val context: Context) {
     }
 
     /**
-     * Promotes any backup notebook snapshot (from `System_Backups/` or an external Backup folder)
-     * to become the active Primary notebook using the Fresh Baseline Rule:
-     * - If a Primary notebook with the same clean name exists, its contents are replaced cleanly
-     *   by the promoted snapshot (preserving existing API keys and folder URI).
-     * - Otherwise, a new Primary notebook is created with those contents.
-     * - Both `System_Backups/` and all registered folders receive this snapshot as the fresh baseline.
+     * Promotes a backup notebook snapshot to become an active Primary notebook using a stable ID.
+     * Matches existing active notebook ONLY by explicit [targetNotebookId], never overwriting another
+     * notebook solely by display name. If no matching active ID exists, creates a new isolated notebook
+     * with origin = BACKUP_PROMOTED (applying the duplicate-name prefix rule if needed).
      */
     @Synchronized
     fun promoteBackupSnapshot(
         displayName: String,
         words: List<WordHistoryEntity>,
-        importedSettings: NotebookSettings? = null
+        importedSettings: NotebookSettings? = null,
+        targetNotebookId: String? = null
     ): Notebook {
         ensureInitialized()
-        val cleanDisplay = ExportSharingManager.stripNotebookPrefix(displayName.trim()).ifBlank { DEFAULT_NOTEBOOK_ID }
-        val existingMatch = listAllNotebooks().find {
-            it.name.trim().equals(cleanDisplay, ignoreCase = true) ||
-                it.id.trim().equals(sanitizeFileName(cleanDisplay), ignoreCase = true)
-        }
+        val allActive = listAllNotebooks()
+        val existingMatch = targetNotebookId?.let { id -> allActive.find { it.id == id } }
 
-        val targetId: String
-        val effectiveSettings: NotebookSettings
+        val finalTargetId: String
         if (existingMatch != null) {
-            targetId = existingMatch.id
-            val localSettings = loadNotebookSettings(targetId)
-            effectiveSettings = if (importedSettings != null) {
+            finalTargetId = existingMatch.id
+            val localSettings = loadNotebookSettings(finalTargetId)
+            val cleanDisplay = existingMatch.name
+            val effectiveSettings = if (importedSettings != null) {
                 localSettings.copy(
                     notebookName = cleanDisplay,
                     themeColorId = importedSettings.themeColorId.ifBlank { localSettings.themeColorId },
@@ -1862,35 +2188,40 @@ class NotebookRepository(private val context: Context) {
             } else {
                 localSettings.copy(notebookName = cleanDisplay)
             }
-            val folder = File(getRootDirectory(), targetId).apply { mkdirs() }
-            File(folder, SETTINGS_FILE_NAME).writeText(effectiveSettings.toJson(), Charsets.UTF_8)
+            val folder = File(getRootDirectory(), finalTargetId)
+            writeAtomic(File(folder, SETTINGS_FILE_NAME), effectiveSettings.toJson())
         } else {
-            val cleanBase = sanitizeFileName(cleanDisplay).ifBlank { DEFAULT_NOTEBOOK_ID }
-            val root = getRootDirectory()
-            var candidateId = cleanBase
-            var counter = 1
-            while (File(root, candidateId).exists()) {
-                candidateId = "${cleanBase}_$counter"
-                counter++
-            }
-            targetId = candidateId
-            val folder = File(root, targetId).apply { mkdirs() }
-            effectiveSettings = (importedSettings ?: NotebookSettings(notebookName = cleanDisplay)).copy(
-                notebookName = cleanDisplay,
+            val uniqueDisplay = formatDuplicateNotebookName(displayName, allActive)
+            finalTargetId = generateImmutableNotebookId()
+            val folder = File(getRootDirectory(), finalTargetId).apply { mkdirs() }
+            val effectiveSettings = (importedSettings ?: NotebookSettings(notebookName = uniqueDisplay)).copy(
+                notebookName = uniqueDisplay,
                 customApiKey = "",
                 openRouterApiKey = "",
-                storageFolderUri = ""
+                storageFolderUri = "",
+                origin = NotebookOrigin.BACKUP_PROMOTED
             )
-            File(folder, SETTINGS_FILE_NAME).writeText(effectiveSettings.toJson(), Charsets.UTF_8)
+            writeAtomic(File(folder, SETTINGS_FILE_NAME), effectiveSettings.toJson())
+            writeAtomic(File(folder, HISTORY_FILE_NAME), "[]")
+
+            val registry = loadOrCreateRegistryLocked()
+            registry.active.add(
+                RegistryActiveEntry(
+                    id = finalTargetId,
+                    name = uniqueDisplay,
+                    origin = NotebookOrigin.BACKUP_PROMOTED,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            saveRegistryLocked(registry)
         }
 
-        // Write exact baseline to Primary storage, System_Backups baseline, and all registered folders
-        commitHistory(targetId, words)
-        saveSystemBackupHistory(targetId, words)
-        setActiveNotebookId(targetId)
+        commitHistory(finalTargetId, words)
+        saveSystemBackupHistory(finalTargetId, words)
+        setActiveNotebookId(finalTargetId)
 
         try {
-            backupManager?.syncPromotedBaselineToAllFolders(targetId, words)
+            backupManager?.syncPromotedBaselineToAllFolders(finalTargetId, words)
         } catch (e: Exception) {
             Log.w(TAG, "Error syncing promoted backup snapshot to folders: ${e.message}")
         }
@@ -1907,11 +2238,12 @@ class NotebookRepository(private val context: Context) {
      */
     fun buildNotebookJsonString(notebookId: String, items: List<WordHistoryEntity>): String {
         val notebook = listAllNotebooks().find { it.id == notebookId }
-        val name = ExportSharingManager.stripNotebookPrefix(notebook?.name ?: notebookId).ifBlank { DEFAULT_NOTEBOOK_ID }
+        val name = (notebook?.name ?: resolveCleanNotebookDisplayName(notebookId)).trim().ifBlank { PLACEHOLDER_NOTEBOOK_NAME }
         val settings = loadNotebookSettings(notebookId)
 
         val obj = JSONObject().apply {
             put("version", 2)
+            put("notebook_id", notebookId)
             put("notebook_name", name)
             put("notebookName", name)
             put("exported_at", System.currentTimeMillis())
@@ -1924,15 +2256,14 @@ class NotebookRepository(private val context: Context) {
 
     /**
      * Exports a single notebook to a formatted JSON string.
-     * Contains notebook name, full settings (excluding keys and folder URI), and word history.
      */
     fun exportNotebookToJsonString(notebookId: String): String {
+        if (isPlaceholderId(notebookId)) return "{}"
         return buildNotebookJsonString(notebookId, currentNotebookHistory(notebookId))
     }
 
     /**
      * Exports all or selected notebooks into a single combined JSON string.
-     * Includes metadata, full settings per notebook, and history.
      */
     @Synchronized
     fun exportNotebooksCombinedJsonString(notebookIds: List<String> = emptyList()): String {
@@ -1945,10 +2276,11 @@ class NotebookRepository(private val context: Context) {
 
         val notebooksArray = JSONArray()
         for (nb in targets) {
-            val cleanName = ExportSharingManager.stripNotebookPrefix(nb.name).ifBlank { nb.name }
+            val cleanName = nb.name.trim().ifBlank { nb.id }
             val items = currentNotebookHistory(nb.id)
             val settings = loadNotebookSettings(nb.id)
             val sectionObj = JSONObject().apply {
+                put("notebook_id", nb.id)
                 put("notebook_name", cleanName)
                 put("notebookName", cleanName)
                 put("settings", settings.toExportSettingsJson())
@@ -1965,7 +2297,6 @@ class NotebookRepository(private val context: Context) {
     /**
      * Exports all or selected notebooks as individual JSON files (`Notebook_<Name>.json`)
      * into the `Notebooks/` subfolder of a SAF folder (treeUri).
-     * Returns the count of successfully created JSON files.
      */
     fun exportNotebooksToTreeUri(context: Context, treeUri: Uri, notebookIds: List<String> = emptyList()): Int {
         val all = listAllNotebooks()
@@ -1976,7 +2307,6 @@ class NotebookRepository(private val context: Context) {
         val targetSubDir = if (documentDir.name?.equals(NOTEBOOKS_SUBFOLDER, ignoreCase = true) == true) {
             documentDir
         } else {
-            // Also ensure Exports and System_Backups subfolders exist in the selected folder
             try {
                 if (documentDir.findFile(EXPORTS_SUBFOLDER) == null) {
                     documentDir.createDirectory(EXPORTS_SUBFOLDER)
@@ -1993,11 +2323,12 @@ class NotebookRepository(private val context: Context) {
         var count = 0
         for (nb in targets) {
             try {
-                val cleanName = ExportSharingManager.stripNotebookPrefix(nb.name).ifBlank { DEFAULT_NOTEBOOK_ID }
+                val cleanName = nb.name.trim().ifBlank { DEFAULT_NOTEBOOK_ID }
                 val items = currentNotebookHistory(nb.id)
                 val settings = loadNotebookSettings(nb.id)
                 val jsonString = JSONObject().apply {
                     put("version", 2)
+                    put("notebook_id", nb.id)
                     put("notebook_name", cleanName)
                     put("notebookName", cleanName)
                     put("exported_at", System.currentTimeMillis())
@@ -2019,28 +2350,14 @@ class NotebookRepository(private val context: Context) {
     }
 
     /**
-     * Resolves a non-conflicting notebook name by appending a suffix like (2), (3) if it already exists.
+     * Resolves a non-conflicting notebook name using a leading numeric prefix (`2 · Name`).
      */
     fun resolveUniqueNotebookName(baseName: String): String {
-        val existingNames = listAllNotebooks().map { it.name.trim().lowercase() }.toSet()
-        val cleanBase = ExportSharingManager.stripNotebookPrefix(baseName).trim().ifBlank { "Notizbuch" }
-        if (!existingNames.contains(cleanBase.lowercase())) {
-            return cleanBase
-        }
-        var counter = 2
-        while (true) {
-            val candidate = "$cleanBase ($counter)"
-            if (!existingNames.contains(candidate.lowercase())) {
-                return candidate
-            }
-            counter++
-        }
+        return formatDuplicateNotebookName(baseName, listAllNotebooks())
     }
 
     /**
      * Parses an arbitrary JSON string into either a single notebook or multiple notebooks representation.
-     * Supports both new formats (`Notebook_<Name>.json` with settings) and legacy formats (`<Name>.json`, `history.json`).
-     * Automatically strips any `Notebook_` prefix from detected notebook names.
      */
     fun parseImportedJson(jsonString: String, fallbackFileName: String = "Importiertes_Notizbuch"): ImportedJsonResult {
         val trimmed = jsonString.trim()
@@ -2051,7 +2368,6 @@ class NotebookRepository(private val context: Context) {
         ).ifBlank { "Importiertes_Notizbuch" }
 
         try {
-            // Case 1: Root is a JSON Array of words (legacy format)
             if (trimmed.startsWith("[")) {
                 val items = parseJsonHistory(trimmed)
                 return if (items.isNotEmpty()) {
@@ -2063,7 +2379,6 @@ class NotebookRepository(private val context: Context) {
 
             val rootObj = JSONObject(trimmed)
 
-            // Case 2: Root object has "words" or "history" array directly (single notebook)
             if (rootObj.has("words") || rootObj.has("history")) {
                 val wordsArray = rootObj.optJSONArray("words") ?: rootObj.optJSONArray("history")
                 val rawName = rootObj.optString("notebook_name").ifBlank { rootObj.optString("notebookName") }.trim()
@@ -2078,7 +2393,6 @@ class NotebookRepository(private val context: Context) {
                 }
             }
 
-            // Case 3: Root object contains "notebooks" array
             val notebooksArray = rootObj.optJSONArray("notebooks")
             if (notebooksArray != null && notebooksArray.length() > 0) {
                 val packages = mutableListOf<ImportedNotebookPackage>()
@@ -2099,7 +2413,6 @@ class NotebookRepository(private val context: Context) {
                 }
             }
 
-            // Case 4: Key-value map: { "Notebook1": { "settings": ..., "words": [...] }, ... }
             val packages = mutableListOf<ImportedNotebookPackage>()
             val keys = rootObj.keys()
             val metadataKeys = setOf("version", "exported_at", "type", "description")
@@ -2139,10 +2452,9 @@ class NotebookRepository(private val context: Context) {
     }
 
     /**
-     * Imports a single notebook with full settings restoration.
-     * Automatically strips any "Notebook_" prefix and duplicate suffixes (`_1`, `_2`, `(2)`).
-     * If a Primary notebook with the same clean name already exists, cumulatively merges the
-     * imported words into it without creating duplicate `A1.1_1` or `A1.1 (2)` notebooks in Primary.
+     * Imports a single notebook as a new isolated notebook with full settings restoration.
+     * Applies the leading numeric prefix rule if an active notebook already uses the same name,
+     * never overwriting or merging into another notebook.
      */
     @Synchronized
     fun importSingleNotebookAsNew(
@@ -2152,67 +2464,60 @@ class NotebookRepository(private val context: Context) {
     ): Notebook {
         ensureInitialized()
         val root = getRootDirectory()
-        val cleanTargetName = stripDuplicateNotebookSuffix(name).ifBlank { "Notizbuch" }
-        val existingMatch = listAllNotebooks().find {
-            stripDuplicateNotebookSuffix(it.name).equals(cleanTargetName, ignoreCase = true) ||
-                stripDuplicateNotebookSuffix(it.id).equals(sanitizeFileName(cleanTargetName), ignoreCase = true)
-        }
+        val existingActive = listAllNotebooks()
+        val uniqueDisplayName = formatDuplicateNotebookName(name.ifBlank { "Importiertes Notizbuch" }, existingActive)
+        val notebookId = generateImmutableNotebookId()
+        val targetDir = File(root, notebookId).apply { mkdirs() }
 
-        if (existingMatch != null) {
-            val targetId = existingMatch.id
-            val existingWords = loadNotebookHistory(targetId)
-            val mergedWords = mergeItemsCumulatively(existingWords, words)
-            val currentSettings = loadNotebookSettings(targetId)
-            val finalSettings = if (importedSettings != null) {
-                currentSettings.copy(
-                    notebookName = cleanTargetName,
-                    themeColorId = importedSettings.themeColorId.ifBlank { currentSettings.themeColorId },
-                    themeMode = importedSettings.themeMode.ifBlank { currentSettings.themeMode },
-                    appLanguage = importedSettings.appLanguage.ifBlank { currentSettings.appLanguage },
-                    translationLanguage = importedSettings.translationLanguage.ifBlank { currentSettings.translationLanguage }
-                )
-            } else {
-                currentSettings.copy(notebookName = cleanTargetName)
-            }
-            val targetDir = File(root, targetId).apply { mkdirs() }
-            File(targetDir, SETTINGS_FILE_NAME).writeText(finalSettings.toJson())
-            commitHistory(targetId, mergedWords)
-            syncInternalBackupCumulatively(targetId, mergedWords)
-            setActiveNotebookId(targetId)
-            backupManager?.scheduleBackup(targetId)
-            return listAllNotebooks().find { it.id == targetId } ?: getActiveNotebook()
-        }
-
-        val cleanFolderBase = sanitizeFileName(cleanTargetName).ifBlank { "Notizbuch" }
-        var folderName = cleanFolderBase
-        var counter = 1
-        while (File(root, folderName).exists()) {
-            folderName = "${cleanFolderBase}_$counter"
-            counter++
-        }
-
-        val targetDir = File(root, folderName).apply { mkdirs() }
         val finalSettings = (importedSettings?.copy(
-            notebookName = cleanTargetName,
+            notebookName = uniqueDisplayName,
             customApiKey = "",
             openRouterApiKey = "",
-            storageFolderUri = ""
-        ) ?: NotebookSettings(notebookName = cleanTargetName))
+            storageFolderUri = "",
+            origin = NotebookOrigin.IMPORTED
+        ) ?: NotebookSettings(
+            notebookName = uniqueDisplayName,
+            origin = NotebookOrigin.IMPORTED
+        ))
 
-        File(targetDir, SETTINGS_FILE_NAME).writeText(finalSettings.toJson())
-        check(commitHistory(folderName, words))
-        syncInternalBackupCumulatively(folderName, words)
+        try {
+            writeAtomic(File(targetDir, SETTINGS_FILE_NAME), finalSettings.toJson())
+            writeAtomic(File(targetDir, HISTORY_FILE_NAME), "[]")
 
-        val notebook = Notebook(
-            id = folderName,
-            name = finalSettings.notebookName,
-            lastModified = System.currentTimeMillis(),
-            wordCount = words.size,
-            settings = finalSettings
-        )
-        setActiveNotebookId(folderName)
-        backupManager?.scheduleBackup(folderName)
-        return notebook
+            val registry = loadOrCreateRegistryLocked()
+            val now = System.currentTimeMillis()
+            registry.active.add(
+                RegistryActiveEntry(
+                    id = notebookId,
+                    name = uniqueDisplayName,
+                    origin = NotebookOrigin.IMPORTED,
+                    createdAt = now
+                )
+            )
+            saveRegistryLocked(registry)
+
+            check(commitHistory(notebookId, words))
+            saveSystemBackupHistory(notebookId, words)
+            setActiveNotebookId(notebookId)
+            backupManager?.scheduleBackup(notebookId)
+
+            return Notebook(
+                id = notebookId,
+                name = finalSettings.notebookName,
+                lastModified = now,
+                wordCount = words.size,
+                settings = finalSettings,
+                isPlaceholder = false,
+                origin = NotebookOrigin.IMPORTED
+            )
+        } catch (e: Exception) {
+            runCatching { targetDir.deleteRecursively() }
+            val registry = loadOrCreateRegistryLocked()
+            if (registry.active.removeAll { it.id == notebookId }) {
+                saveRegistryLocked(registry)
+            }
+            throw e
+        }
     }
 
     /**
@@ -2220,6 +2525,11 @@ class NotebookRepository(private val context: Context) {
      */
     @Synchronized
     fun importSingleNotebookMergeActive(newWords: List<WordHistoryEntity>): List<WordHistoryEntity> {
+        val activeId = getActiveNotebookId()
+        if (isPlaceholderId(activeId)) {
+            val created = importSingleNotebookAsNew("Importiertes Notizbuch", newWords)
+            return loadNotebookHistory(created.id)
+        }
         val current = loadActiveHistory()
         val merged = mergeItemsCumulatively(current, newWords.sortedBy { it.timestamp })
         check(saveActiveHistory(merged)) { "Could not save imported history" }

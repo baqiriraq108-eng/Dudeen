@@ -251,5 +251,6 @@ data class GrammarSearchOutcome(
     val usedModelId: String,
     val failoverNotice: FailoverSwitchNotice? = null,
     val isAutoPersisted: Boolean = false,
-    val healedInPlace: Boolean = false
+    val healedInPlace: Boolean = false,
+    val pendingEntity: com.example.data.local.WordHistoryEntity? = null
 )

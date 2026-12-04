@@ -171,6 +171,7 @@ import com.example.ui.components.ClearHistoryConfirmDialog
 import com.example.ui.components.CreateNotebookDialog
 import com.example.ui.components.DeclensionResultView
 import com.example.ui.components.DeleteHistoryItemConfirmDialog
+import com.example.ui.components.FirstSearchNameNotebookDialog
 import com.example.ui.components.GrammarTablesSheet
 import com.example.ui.components.HistoryQuickDetailsCache
 import com.example.ui.components.ImportMultiChoiceDialog
@@ -392,6 +393,14 @@ fun MainScreen(
         if (errorMsg != null && uiState.generationErrorState == null) {
             snackbarHostState.showSnackbar(errorMsg)
             viewModel.onDismissError()
+        }
+    }
+
+    LaunchedEffect(uiState.notebookOperationError, uiState.isManageNotebooksDialogOpen) {
+        val opError = uiState.notebookOperationError
+        if (opError != null && !uiState.isManageNotebooksDialogOpen) {
+            snackbarHostState.showSnackbar(opError)
+            viewModel.dismissNotebookOperationError()
         }
     }
 
@@ -1076,7 +1085,7 @@ fun MainScreen(
             onImportHistoryFile = { uri -> viewModel.onImportHistoryFile(uri) },
             onReplaceHistoryOnImportChange = { replace -> viewModel.setReplaceHistoryOnImport(replace) },
             onDismissImportStatus = { viewModel.clearImportStatusMessage() },
-            activeNotebookName = uiState.activeNotebook?.name ?: "Allgemein",
+            activeNotebookName = uiState.activeNotebook?.name ?: com.example.data.notebook.NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME,
             onRenameNotebook = { newName ->
                 uiState.activeNotebook?.let { viewModel.renameNotebook(it.id, newName) }
             },
@@ -1101,6 +1110,18 @@ fun MainScreen(
             onApplyTheme = { theme, mode ->
                 viewModel.onApplyColorTheme(theme, mode)
             },
+            appLanguage = uiState.appLanguage
+        )
+    }
+
+    // First-search prompt before creating/saving the initial notebook from empty "Deklo" placeholder
+    if (uiState.pendingFirstSearchSave != null) {
+        FirstSearchNameNotebookDialog(
+            onDismiss = { viewModel.dismissFirstSearchNotebookDialog() },
+            onSave = { name -> viewModel.confirmFirstSearchNotebookName(name) },
+            onClearError = { viewModel.clearFirstSearchSaveError() },
+            errorMessage = uiState.firstSearchSaveError,
+            isSaving = uiState.isSavingFirstSearchNotebook,
             appLanguage = uiState.appLanguage
         )
     }
@@ -1130,8 +1151,8 @@ fun MainScreen(
             onCreateNotebook = {
                 viewModel.openCreateNotebookDialog()
             },
-            onRenameNotebook = { id, newName ->
-                viewModel.renameNotebook(id, newName)
+            onRenameNotebook = { id, newName, onSuccess ->
+                viewModel.renameNotebook(id, newName, onSuccess)
             },
             onDeleteNotebook = { id ->
                 viewModel.deleteNotebook(id)
@@ -1179,6 +1200,10 @@ fun MainScreen(
             onDeleteBackupNotebook = { entry ->
                 viewModel.deleteBackupNotebook(entry)
             },
+            renameErrorMessage = uiState.renameNotebookError,
+            onClearRenameError = { viewModel.clearRenameNotebookError() },
+            operationErrorMessage = uiState.notebookOperationError,
+            onDismissOperationError = { viewModel.dismissNotebookOperationError() },
             appLanguage = uiState.appLanguage
         )
     }

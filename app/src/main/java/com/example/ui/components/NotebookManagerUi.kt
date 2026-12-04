@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -75,8 +76,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -111,6 +110,9 @@ import com.example.data.notebook.BackupFolder
 import com.example.data.notebook.BackupNotebookEntry
 import com.example.data.notebook.Notebook
 import com.example.data.notebook.NotebookBackupManager
+import com.example.data.notebook.NotebookOrigin
+import com.example.data.notebook.NotebookRepository
+import com.example.data.notebook.NotebookSettings
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.SettingsStrings
 import com.example.ui.theme.AppThemePackage
@@ -366,7 +368,7 @@ fun NotebookManagerDialog(
     onDismiss: () -> Unit,
     onSelectNotebook: (String) -> Unit,
     onCreateNotebook: () -> Unit,
-    onRenameNotebook: (id: String, newName: String) -> Unit,
+    onRenameNotebook: (id: String, newName: String, onSuccess: () -> Unit) -> Unit,
     onDeleteNotebook: (id: String) -> Unit,
     onExportJson: (notebookId: String) -> Unit,
     onImportJson: (uri: Uri) -> Unit,
@@ -384,6 +386,10 @@ fun NotebookManagerDialog(
     onPromoteBackupNotebook: (BackupNotebookEntry) -> Unit = {},
     onExportBackupNotebookJson: (BackupNotebookEntry) -> Unit = {},
     onDeleteBackupNotebook: (BackupNotebookEntry) -> Unit = {},
+    renameErrorMessage: String? = null,
+    onClearRenameError: () -> Unit = {},
+    operationErrorMessage: String? = null,
+    onDismissOperationError: () -> Unit = {},
     appLanguage: String = "de"
 ) {
     var selectedSection by remember { mutableStateOf(NotebookManagerSection.NOTEBOOKS) }
@@ -537,6 +543,44 @@ fun NotebookManagerDialog(
                             palette = palette
                         )
 
+                        // Explicit error banner when a storage or operation failure occurs
+                        if (!operationErrorMessage.isNullOrBlank()) {
+                            Surface(
+                                shape = ControlMetrics.shape,
+                                color = palette.error.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, palette.error.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("notebook_operation_error_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = operationErrorMessage,
+                                        fontSize = 12.5.sp,
+                                        color = palette.error,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = onDismissOperationError,
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = strings.close,
+                                            tint = palette.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // Dedicated Workspace Body (No stacked piling)
                         Box(
                             modifier = Modifier
@@ -564,7 +608,10 @@ fun NotebookManagerDialog(
                                                 jsonPickerLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                             },
                                             onSelectNotebook = onSelectNotebook,
-                                            onRenameRequest = { notebookToRename = it },
+                                            onRenameRequest = {
+                                                onClearRenameError()
+                                                notebookToRename = it
+                                            },
                                             onExportJson = onExportJson,
                                             onDeleteRequest = { notebookToDelete = it },
                                             onPromoteBackupRequest = { backupToPromote = it },
@@ -613,59 +660,79 @@ fun NotebookManagerDialog(
         var newTitle by remember(target.id) { mutableStateOf(target.name) }
 
         CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
-            AlertDialog(
-                onDismissRequest = { notebookToRename = null },
-                shape = ControlMetrics.dialog,
-                containerColor = palette.dialogSurface,
-                title = {
-                    Text(
-                        text = strings.renameDialogTitle,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.onSurface,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            Dialog(
+                onDismissRequest = {
+                    onClearRenameError()
+                    notebookToRename = null
                 },
-                text = {
-                    OutlinedTextField(
-                        shape = ControlMetrics.shape,
-                        value = newTitle,
-                        onValueChange = { newTitle = it },
-                        label = {
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Surface(
+                    shape = ControlMetrics.dialog,
+                    color = palette.dialogSurface,
+                    border = BorderStroke(1.dp, palette.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth(0.90f)
+                        .widthIn(max = 420.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = strings.renameDialogTitle,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        NotebookNameInputField(
+                            value = newTitle,
+                            onValueChange = {
+                                newTitle = it
+                                onClearRenameError()
+                            },
+                            label = strings.renameDialogFieldLabel,
+                            palette = palette,
+                            isError = !renameErrorMessage.isNullOrBlank(),
+                            inputTestTag = "rename_notebook_name_input"
+                        )
+
+                        if (!renameErrorMessage.isNullOrBlank()) {
                             Text(
-                                text = strings.renameDialogFieldLabel,
-                                maxLines = 1,
-                                softWrap = false
+                                text = renameErrorMessage,
+                                fontSize = 12.sp,
+                                color = palette.error,
+                                modifier = Modifier.testTag("rename_notebook_error_text")
                             )
-                        },
-                        singleLine = true,
-                        maxLines = 1,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = palette.primary,
-                            unfocusedBorderColor = palette.cardBorder,
-                            focusedLabelColor = palette.primary,
-                            cursorColor = palette.primary
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                },
-                confirmButton = {
-                    UnifiedTwoButtonBar(
-                        cancelLabel = strings.cancel,
-                        confirmLabel = strings.confirm,
-                        onCancel = { notebookToRename = null },
-                        onConfirm = {
-                            val name = newTitle.trim()
-                            if (name.isNotBlank()) {
-                                onRenameNotebook(target.id, name)
-                            }
-                            notebookToRename = null
-                        },
-                        palette = palette
-                    )
+                        }
+
+                        UnifiedTwoButtonBar(
+                            cancelLabel = strings.cancel,
+                            confirmLabel = strings.confirm,
+                            onCancel = {
+                                onClearRenameError()
+                                notebookToRename = null
+                            },
+                            onConfirm = {
+                                val name = newTitle.trim()
+                                if (name.isNotBlank()) {
+                                    onRenameNotebook(target.id, name) {
+                                        notebookToRename = null
+                                    }
+                                }
+                            },
+                            palette = palette,
+                            confirmEnabled = newTitle.isNotBlank()
+                        )
+                    }
                 }
-            )
+            }
         }
     }
 
@@ -876,71 +943,36 @@ private fun NotebooksWorkspaceSection(
     strings: SettingsStrings
 ) {
     // Separate backup snapshots into Secondary / Reserve Storage (internal System_Backups)
-    // and System / Folder Backups (external backup folders) with normalized titles and clean ordering
-    val duplicateSuffix = remember { Regex("""(?:\s*_\d+|\s*\(\d+\))+$""") }
+    // and System / Folder Backups (external backup folders) indexed cleanly by notebookId or uniqueKey
     val reserveNotebooks = remember(backupNotebooks, activeNotebookId) {
-        val rawItems = backupNotebooks
+        backupNotebooks
             .filter { it.sourceType == com.example.data.notebook.BackupNotebookSourceType.SYSTEM_BACKUP }
-        val rawNamesLower = rawItems.map {
-            com.example.util.ExportSharingManager.stripNotebookPrefix(it.displayName).trim().lowercase(Locale.ROOT)
-        }.toSet()
-        rawItems
-            .map { entry ->
-                val strippedPrefix = com.example.util.ExportSharingManager.stripNotebookPrefix(entry.displayName).trim()
-                val withoutSuffix = strippedPrefix.replace(duplicateSuffix, "").trim()
-                val cleanName = if (
-                    withoutSuffix != strippedPrefix &&
-                    withoutSuffix.isNotBlank() &&
-                    rawNamesLower.contains(withoutSuffix.lowercase(Locale.ROOT))
-                ) {
-                    withoutSuffix
-                } else {
-                    strippedPrefix.ifBlank { entry.displayName }
-                }
-                if (cleanName != entry.displayName) entry.copy(displayName = cleanName) else entry
+            .groupBy { entry ->
+                entry.notebookId.takeIf { it.isNotBlank() }?.let { "id:$it" } ?: "key:${entry.uniqueKey}"
             }
-            .groupBy { it.displayName.trim().lowercase(Locale.ROOT) }
             .values
             .mapNotNull { candidates ->
                 candidates.maxByOrNull { it.wordCount.toLong() * 1000L + (it.lastModified / 1000L) }
             }
             .sortedWith(
                 compareByDescending<BackupNotebookEntry> {
-                    it.notebookId.equals(activeNotebookId, ignoreCase = true) ||
-                        it.displayName.equals(activeNotebookId, ignoreCase = true)
+                    it.notebookId.equals(activeNotebookId, ignoreCase = true)
                 }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.displayName.trim() }
             )
     }
     val folderBackupNotebooks = remember(backupNotebooks, activeNotebookId) {
-        val rawItems = backupNotebooks
+        backupNotebooks
             .filter { it.sourceType == com.example.data.notebook.BackupNotebookSourceType.EXTERNAL_FOLDER }
-        val rawNamesLower = rawItems.map {
-            com.example.util.ExportSharingManager.stripNotebookPrefix(it.displayName).trim().lowercase(Locale.ROOT)
-        }.toSet()
-        rawItems
-            .map { entry ->
-                val strippedPrefix = com.example.util.ExportSharingManager.stripNotebookPrefix(entry.displayName).trim()
-                val withoutSuffix = strippedPrefix.replace(duplicateSuffix, "").trim()
-                val cleanName = if (
-                    withoutSuffix != strippedPrefix &&
-                    withoutSuffix.isNotBlank() &&
-                    rawNamesLower.contains(withoutSuffix.lowercase(Locale.ROOT))
-                ) {
-                    withoutSuffix
-                } else {
-                    strippedPrefix.ifBlank { entry.displayName }
-                }
-                if (cleanName != entry.displayName) entry.copy(displayName = cleanName) else entry
+            .groupBy { entry ->
+                entry.notebookId.takeIf { it.isNotBlank() }?.let { "id:$it" } ?: "key:${entry.uniqueKey}"
             }
-            .groupBy { it.displayName.trim().lowercase(Locale.ROOT) }
             .values
             .mapNotNull { candidates ->
                 candidates.maxByOrNull { it.wordCount.toLong() * 1000L + (it.lastModified / 1000L) }
             }
             .sortedWith(
                 compareByDescending<BackupNotebookEntry> {
-                    it.notebookId.equals(activeNotebookId, ignoreCase = true) ||
-                        it.displayName.equals(activeNotebookId, ignoreCase = true)
+                    it.notebookId.equals(activeNotebookId, ignoreCase = true)
                 }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.displayName.trim() }
             )
     }
@@ -1033,6 +1065,26 @@ private fun NotebooksWorkspaceSection(
                 // Bounded Scrollable List Inside Container
                 when (selectedStorageTab) {
                     NotebookStorageTab.PRIMARY -> {
+                        val displayPrimaryNotebooks = remember(notebooks) {
+                            if (notebooks.isEmpty()) {
+                                listOf(
+                                    Notebook(
+                                        id = NotebookRepository.PLACEHOLDER_NOTEBOOK_ID,
+                                        name = NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME,
+                                        lastModified = 0L,
+                                        wordCount = 0,
+                                        settings = NotebookSettings(
+                                            notebookName = NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME,
+                                            origin = NotebookOrigin.APP_PLACEHOLDER
+                                        ),
+                                        isPlaceholder = true,
+                                        origin = NotebookOrigin.APP_PLACEHOLDER
+                                    )
+                                )
+                            } else {
+                                notebooks
+                            }
+                        }
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1040,12 +1092,13 @@ private fun NotebooksWorkspaceSection(
                             contentPadding = PaddingValues(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(notebooks, key = { it.id }) { notebook ->
+                            items(displayPrimaryNotebooks, key = { it.id }) { notebook ->
                                 PrimaryNotebookItemCard(
                                     notebook = notebook,
-                                    isActive = notebook.id == activeNotebookId,
-                                    canDelete = true,
-                                    onSelect = { onSelectNotebook(notebook.id) },
+                                    isActive = notebook.isPlaceholder || notebook.id == activeNotebookId,
+                                    canDelete = !notebook.isPlaceholder,
+                                    showActions = !notebook.isPlaceholder,
+                                    onSelect = { if (!notebook.isPlaceholder) onSelectNotebook(notebook.id) },
                                     onRename = { onRenameRequest(notebook) },
                                     onExportJson = { onExportJson(notebook.id) },
                                     onDelete = { onDeleteRequest(notebook) },
@@ -1248,6 +1301,7 @@ private fun PrimaryNotebookItemCard(
     notebook: Notebook,
     isActive: Boolean,
     canDelete: Boolean,
+    showActions: Boolean = true,
     onSelect: () -> Unit,
     onRename: () -> Unit,
     onExportJson: () -> Unit,
@@ -1409,77 +1463,79 @@ private fun PrimaryNotebookItemCard(
                     }
                 }
 
-                Box {
-                    IconButton(
-                        onClick = { showMenu = true },
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("primary_notebook_menu_${notebook.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = null,
-                            tint = palette.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                if (showActions) {
+                    Box {
+                        IconButton(
+                            onClick = { showMenu = true },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("primary_notebook_menu_${notebook.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = null,
+                                tint = palette.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
 
-                    DropdownMenu(
-                        expanded = showMenu,
-                        onDismissRequest = { showMenu = false },
-                        shape = ControlMetrics.panel,
-                        containerColor = palette.dialogSurface,
-                        border = BorderStroke(1.dp, palette.cardBorder)
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(strings.renameNotebookAction, fontSize = 13.sp, color = palette.onSurface) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = null,
-                                    tint = palette.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onRename()
-                            }
-                        )
-
-                        DropdownMenuItem(
-                            text = { Text(strings.exportNotebookJsonAction, fontSize = 13.sp, color = palette.onSurface) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.UploadFile,
-                                    contentDescription = null,
-                                    tint = palette.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onExportJson()
-                            }
-                        )
-
-                        if (canDelete) {
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                            shape = ControlMetrics.panel,
+                            containerColor = palette.dialogSurface,
+                            border = BorderStroke(1.dp, palette.cardBorder)
+                        ) {
                             DropdownMenuItem(
-                                modifier = Modifier.testTag("primary_notebook_delete_action_${notebook.id}"),
-                                text = { Text(strings.delete, fontSize = 13.sp, color = palette.error) },
+                                text = { Text(strings.renameNotebookAction, fontSize = 13.sp, color = palette.onSurface) },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Default.Delete,
+                                        imageVector = Icons.Default.Edit,
                                         contentDescription = null,
-                                        tint = palette.error,
+                                        tint = palette.primary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 },
                                 onClick = {
                                     showMenu = false
-                                    onDelete()
+                                    onRename()
                                 }
                             )
+
+                            DropdownMenuItem(
+                                text = { Text(strings.exportNotebookJsonAction, fontSize = 13.sp, color = palette.onSurface) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.UploadFile,
+                                        contentDescription = null,
+                                        tint = palette.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onExportJson()
+                                }
+                            )
+
+                            if (canDelete) {
+                                DropdownMenuItem(
+                                    modifier = Modifier.testTag("primary_notebook_delete_action_${notebook.id}"),
+                                    text = { Text(strings.delete, fontSize = 13.sp, color = palette.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = null,
+                                            tint = palette.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        onDelete()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1936,7 +1992,7 @@ private fun BackupsWorkspaceSection(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = if (folder.isReachable) strings.backupStatusActive else strings.backupStatusUnreachable,
+                                        text = if (folder.isReachable) strings.backupStatusActive else (folder.lastErrorMessage ?: strings.backupStatusUnreachable),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = if (folder.isReachable) palette.activeStatus else palette.error,

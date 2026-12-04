@@ -26,9 +26,12 @@ import com.example.data.model.GrammarResult
 import com.example.data.model.GrammarType
 import com.example.data.model.VerbConjugationResult
 import com.example.data.model.WordDeclensionResult
+import com.example.data.notebook.DeleteNotebookResult
 import com.example.data.notebook.Notebook
+import com.example.data.notebook.NotebookOrigin
 import com.example.data.notebook.NotebookRepository
 import com.example.data.notebook.NotebookSettings
+import com.example.data.notebook.RenameNotebookResult
 import com.example.data.notebook.ImportedJsonResult
 import com.example.data.notebook.ImportedNotebookPackage
 import com.example.data.notebook.BackupFolder
@@ -90,6 +93,18 @@ data class PostImportApiKeyPrompt(
     val notebookName: String,
     val provider: String = "GEMINI",
     val modelId: String = ""
+)
+
+data class PendingFirstSearchSave(
+    val query: String,
+    val grammarType: GrammarType,
+    val grammarResult: GrammarResult,
+    val pendingEntity: WordHistoryEntity,
+    val initialManualTranslation: String,
+    val usedModelId: String,
+    val defaultModelId: String,
+    val remainingDailyRequests: Int,
+    val totalDailyQuota: Int
 )
 
 data class MainUiState(
@@ -161,6 +176,11 @@ data class MainUiState(
     val importMultiChoice: ImportMultiChoice? = null,
     val postImportApiKeyPrompt: PostImportApiKeyPrompt? = null,
     val currentManualTranslation: String = "",
+    val pendingFirstSearchSave: PendingFirstSearchSave? = null,
+    val firstSearchSaveError: String? = null,
+    val isSavingFirstSearchNotebook: Boolean = false,
+    val renameNotebookError: String? = null,
+    val notebookOperationError: String? = null,
     val searchQueriesPerType: Map<GrammarType, String> = mapOf(
         GrammarType.NOMEN to "",
         GrammarType.VERB to "",
@@ -235,16 +255,20 @@ class MainViewModel @JvmOverloads constructor(
     fun setTtsSpeed(speed: Float) {
         ttsManager.setSpeedRate(speed)
         ttsSpeedSaveJob?.cancel()
-        ttsSpeedSaveJob = viewModelScope.launch(Dispatchers.IO) {
+        ttsSpeedSaveJob = viewModelScope.launch(ioDispatcher) {
             delay(350)
-            val currentSettings = _uiState.value.activeNotebook?.settings
-            if (currentSettings != null && currentSettings.ttsSpeed != speed) {
+            val active = _uiState.value.activeNotebook
+            val currentSettings = active?.settings
+            if (active != null && !active.isPlaceholder && !notebookRepository.isPlaceholderId(active.id) &&
+                currentSettings != null && currentSettings.ttsSpeed != speed
+            ) {
                 val updated = currentSettings.copy(ttsSpeed = speed)
                 notebookRepository.saveActiveSettings(updated)
                 _uiState.update { state ->
-                    val active = state.activeNotebook
-                    if (active != null) state.copy(activeNotebook = active.copy(settings = updated))
-                    else state
+                    val currentActive = state.activeNotebook
+                    if (currentActive != null && currentActive.id == active.id) {
+                        state.copy(activeNotebook = currentActive.copy(settings = updated))
+                    } else state
                 }
             }
         }
@@ -259,11 +283,19 @@ class MainViewModel @JvmOverloads constructor(
             selectedProvider = initialProvider,
             selectedModel = repository.getActiveModel(initialProvider),
             defaultModel = repository.getDefaultModel(initialProvider),
-            selectedTheme = AppThemePackage.fromId(
-                initialActiveNotebook.settings.themeColorId.ifBlank { themePreferences.getSelectedTheme().id }
-            ),
+            selectedTheme = if (initialActiveNotebook.isPlaceholder) {
+                themePreferences.getSelectedTheme()
+            } else {
+                AppThemePackage.fromId(
+                    initialActiveNotebook.settings.themeColorId.ifBlank { themePreferences.getSelectedTheme().id }
+                )
+            },
             activeNotebook = initialActiveNotebook,
-            themeMode = initialActiveNotebook.settings.themeMode.ifBlank { themePreferences.getThemeMode() },
+            themeMode = if (initialActiveNotebook.isPlaceholder) {
+                themePreferences.getThemeMode()
+            } else {
+                initialActiveNotebook.settings.themeMode.ifBlank { themePreferences.getThemeMode() }
+            },
             appLanguage = themePreferences.getAppLanguage(),
             translationLanguage = themePreferences.getTranslationLanguage(),
             voiceSearchLanguage = themePreferences.getVoiceSearchLanguage()
@@ -302,7 +334,7 @@ class MainViewModel @JvmOverloads constructor(
         // Pre-warm Grammar Tables in background RAM cache on app start for instant opening
         com.example.data.repository.GrammarTablesRepository.warmCache(viewModelScope)
 
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             try {
                 val allNotebooks = notebookRepository.listAllNotebooks()
                 val activeNotebook = notebookRepository.getActiveNotebook()
@@ -311,22 +343,32 @@ class MainViewModel @JvmOverloads constructor(
                 }.getOrDefault(emptyList())
                 val notebookSettings = activeNotebook.settings
 
-                // Apply notebook settings
-                val activeTheme = AppThemePackage.fromId(notebookSettings.themeColorId)
-                val activeThemeMode = notebookSettings.themeMode
-                ttsManager.setSpeedRate(notebookSettings.ttsSpeed)
+                // Apply notebook settings only when an actual saved notebook is active
+                val activeTheme = if (activeNotebook.isPlaceholder) {
+                    themePreferences.getSelectedTheme()
+                } else {
+                    AppThemePackage.fromId(notebookSettings.themeColorId)
+                }
+                val activeThemeMode = if (activeNotebook.isPlaceholder) {
+                    themePreferences.getThemeMode()
+                } else {
+                    notebookSettings.themeMode
+                }
+                if (!activeNotebook.isPlaceholder) {
+                    ttsManager.setSpeedRate(notebookSettings.ttsSpeed)
+                }
 
-                val provider = if (notebookSettings.selectedProvider.isNotBlank()) {
+                val provider = if (!activeNotebook.isPlaceholder && notebookSettings.selectedProvider.isNotBlank()) {
                     ModelProvider.fromId(notebookSettings.selectedProvider).also {
                         repository.saveSelectedProvider(it)
                     }
                 } else {
                     repository.getSelectedProvider()
                 }
-                if (notebookSettings.customApiKey.isNotBlank() && repository.getUserEnteredGeminiKey().isBlank()) {
+                if (!activeNotebook.isPlaceholder && notebookSettings.customApiKey.isNotBlank() && repository.getUserEnteredGeminiKey().isBlank()) {
                     repository.saveGeminiApiKey(notebookSettings.customApiKey)
                 }
-                if (notebookSettings.openRouterApiKey.isNotBlank() && repository.getOpenRouterApiKey().isBlank()) {
+                if (!activeNotebook.isPlaceholder && notebookSettings.openRouterApiKey.isNotBlank() && repository.getOpenRouterApiKey().isBlank()) {
                     repository.saveOpenRouterApiKey(notebookSettings.openRouterApiKey)
                 }
 
@@ -608,7 +650,16 @@ class MainViewModel @JvmOverloads constructor(
                     }
                 }
 
-                val outcome = repository.searchGrammarWithMetadata(trimmed, targetGrammarType, transLang)
+                val hasSavedNotebooksAtSearch = withContext(ioDispatcher) {
+                    notebookRepository.hasSavedNotebooks()
+                }
+
+                val outcome = repository.searchGrammarWithMetadata(
+                    word = trimmed,
+                    type = targetGrammarType,
+                    translationLang = transLang,
+                    persistResult = hasSavedNotebooksAtSearch
+                )
                 val grammarResult = outcome.result
                 val activeUsedModel = outcome.usedModelId
 
@@ -631,78 +682,57 @@ class MainViewModel @JvmOverloads constructor(
                     is GrammarResult.Sentence -> GrammarType.SENTENCE.displayName
                     is GrammarResult.Noun -> GrammarType.NOMEN.displayName
                 }
-                val initialManual = findExistingManualTranslation(trimmed, lookupTypeName)
-                val (notebooks, activeNotebook) = withContext(Dispatchers.IO) {
-                    notebookRepository.listAllNotebooks() to notebookRepository.getActiveNotebook()
+                val initialManual = if (hasSavedNotebooksAtSearch) {
+                    findExistingManualTranslation(trimmed, lookupTypeName)
+                } else {
+                    ""
                 }
 
-                _uiState.update { state ->
-                    val current = state.copy(allNotebooks = notebooks, activeNotebook = activeNotebook)
-                    when (grammarResult) {
-                        is GrammarResult.NomenList -> current.copy(
+                if (!hasSavedNotebooksAtSearch && outcome.pendingEntity != null) {
+                    val (notebooks, activeNotebook) = withContext(ioDispatcher) {
+                        notebookRepository.listAllNotebooks() to notebookRepository.getActiveNotebook()
+                    }
+                    _uiState.update { state ->
+                        state.copy(
+                            allNotebooks = notebooks,
+                            activeNotebook = activeNotebook,
                             isSearching = false,
-                            currentResult = grammarResult.declension,
-                            currentGrammarResult = grammarResult,
-                            currentManualTranslation = initialManual,
                             selectedModel = updatedSelectedModel,
                             defaultModel = updatedDefaultModel,
                             remainingDailyRequests = remaining,
                             totalDailyQuota = total,
-                            failoverNotice = notice,
+                            failoverNotice = null,
                             errorMessage = null,
-                            generationErrorState = null
+                            generationErrorState = null,
+                            pendingFirstSearchSave = PendingFirstSearchSave(
+                                query = trimmed,
+                                grammarType = targetGrammarType,
+                                grammarResult = grammarResult,
+                                pendingEntity = outcome.pendingEntity,
+                                initialManualTranslation = initialManual,
+                                usedModelId = updatedSelectedModel,
+                                defaultModelId = updatedDefaultModel,
+                                remainingDailyRequests = remaining,
+                                totalDailyQuota = total
+                            ),
+                            firstSearchSaveError = null,
+                            isSavingFirstSearchNotebook = false
                         )
-                        is GrammarResult.Adjektiv -> current.copy(
-                            isSearching = false,
-                            currentGrammarResult = grammarResult,
-                            currentResult = null,
-                            currentManualTranslation = initialManual,
-                            selectedModel = updatedSelectedModel,
-                            defaultModel = updatedDefaultModel,
-                            remainingDailyRequests = remaining,
-                            totalDailyQuota = total,
-                            failoverNotice = notice,
-                            errorMessage = null,
-                            generationErrorState = null
-                        )
-                        is GrammarResult.Verb -> current.copy(
-                            isSearching = false,
-                            currentGrammarResult = grammarResult,
-                            currentResult = null,
-                            currentManualTranslation = initialManual,
-                            selectedModel = updatedSelectedModel,
-                            defaultModel = updatedDefaultModel,
-                            remainingDailyRequests = remaining,
-                            totalDailyQuota = total,
-                            failoverNotice = notice,
-                            errorMessage = null,
-                            generationErrorState = null
-                        )
-                        is GrammarResult.Sentence -> current.copy(
-                            isSearching = false,
-                            currentResult = grammarResult.declension,
-                            currentGrammarResult = grammarResult,
-                            currentManualTranslation = initialManual,
-                            selectedModel = updatedSelectedModel,
-                            defaultModel = updatedDefaultModel,
-                            remainingDailyRequests = remaining,
-                            totalDailyQuota = total,
-                            failoverNotice = notice,
-                            errorMessage = null,
-                            generationErrorState = null
-                        )
-                        is GrammarResult.Noun -> current.copy(
-                            isSearching = false,
-                            currentResult = grammarResult.declension,
-                            currentGrammarResult = grammarResult,
-                            currentManualTranslation = initialManual,
-                            selectedModel = updatedSelectedModel,
-                            defaultModel = updatedDefaultModel,
-                            remainingDailyRequests = remaining,
-                            totalDailyQuota = total,
-                            failoverNotice = notice,
-                            errorMessage = null,
-                            generationErrorState = null
+                    }
+                } else {
+                    val (notebooks, activeNotebook) = withContext(ioDispatcher) {
+                        notebookRepository.listAllNotebooks() to notebookRepository.getActiveNotebook()
+                    }
+                    _uiState.update { state ->
+                        applyGrammarResultToState(
+                            current = state.copy(allNotebooks = notebooks, activeNotebook = activeNotebook),
+                            grammarResult = grammarResult,
+                            initialManual = initialManual,
+                            updatedSelectedModel = updatedSelectedModel,
+                            updatedDefaultModel = updatedDefaultModel,
+                            remaining = remaining,
+                            total = total,
+                            notice = notice
                         )
                     }
                 }
@@ -776,6 +806,206 @@ class MainViewModel @JvmOverloads constructor(
                     inFlightSearchSignature = null
                 }
             }
+        }
+    }
+
+    private fun applyGrammarResultToState(
+        current: MainUiState,
+        grammarResult: GrammarResult,
+        initialManual: String,
+        updatedSelectedModel: String,
+        updatedDefaultModel: String,
+        remaining: Int,
+        total: Int,
+        notice: FailoverSwitchNotice?
+    ): MainUiState {
+        return when (grammarResult) {
+            is GrammarResult.NomenList -> current.copy(
+                isSearching = false,
+                currentResult = grammarResult.declension,
+                currentGrammarResult = grammarResult,
+                currentManualTranslation = initialManual,
+                selectedModel = updatedSelectedModel,
+                defaultModel = updatedDefaultModel,
+                remainingDailyRequests = remaining,
+                totalDailyQuota = total,
+                failoverNotice = notice,
+                errorMessage = null,
+                generationErrorState = null
+            )
+            is GrammarResult.Adjektiv -> current.copy(
+                isSearching = false,
+                currentGrammarResult = grammarResult,
+                currentResult = null,
+                currentManualTranslation = initialManual,
+                selectedModel = updatedSelectedModel,
+                defaultModel = updatedDefaultModel,
+                remainingDailyRequests = remaining,
+                totalDailyQuota = total,
+                failoverNotice = notice,
+                errorMessage = null,
+                generationErrorState = null
+            )
+            is GrammarResult.Verb -> current.copy(
+                isSearching = false,
+                currentGrammarResult = grammarResult,
+                currentResult = null,
+                currentManualTranslation = initialManual,
+                selectedModel = updatedSelectedModel,
+                defaultModel = updatedDefaultModel,
+                remainingDailyRequests = remaining,
+                totalDailyQuota = total,
+                failoverNotice = notice,
+                errorMessage = null,
+                generationErrorState = null
+            )
+            is GrammarResult.Sentence -> current.copy(
+                isSearching = false,
+                currentResult = grammarResult.declension,
+                currentGrammarResult = grammarResult,
+                currentManualTranslation = initialManual,
+                selectedModel = updatedSelectedModel,
+                defaultModel = updatedDefaultModel,
+                remainingDailyRequests = remaining,
+                totalDailyQuota = total,
+                failoverNotice = notice,
+                errorMessage = null,
+                generationErrorState = null
+            )
+            is GrammarResult.Noun -> current.copy(
+                isSearching = false,
+                currentResult = grammarResult.declension,
+                currentGrammarResult = grammarResult,
+                currentManualTranslation = initialManual,
+                selectedModel = updatedSelectedModel,
+                defaultModel = updatedDefaultModel,
+                remainingDailyRequests = remaining,
+                totalDailyQuota = total,
+                failoverNotice = notice,
+                errorMessage = null,
+                generationErrorState = null
+            )
+        }
+    }
+
+    fun confirmFirstSearchNotebookName(rawName: String) {
+        val state = _uiState.value
+        val pending = state.pendingFirstSearchSave ?: return
+        if (state.isSavingFirstSearchNotebook) return
+
+        val strings = AppStrings.get(state.appLanguage)
+        val trimmed = rawName.trim()
+        if (trimmed.isBlank()) {
+            _uiState.update { it.copy(firstSearchSaveError = strings.firstSearchEmptyNameError) }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isSavingFirstSearchNotebook = true,
+                firstSearchSaveError = null
+            )
+        }
+
+        viewModelScope.launch(ioDispatcher) {
+            var createdId: String? = null
+            try {
+                val baseSettings = NotebookSettings(
+                    themeColorId = state.selectedTheme.id,
+                    themeMode = state.themeMode,
+                    selectedProvider = state.selectedProvider.name,
+                    selectedModel = state.defaultModel.ifBlank { state.selectedModel },
+                    customApiKey = state.geminiApiKeyInput.trim(),
+                    openRouterApiKey = state.openRouterApiKeyInput.trim(),
+                    ttsSpeed = ttsSpeedRate.value,
+                    appLanguage = state.appLanguage,
+                    translationLanguage = state.translationLanguage,
+                    storageFolderUri = "",
+                    origin = NotebookOrigin.USER_CREATED
+                )
+                val created = notebookRepository.createNotebook(
+                    name = trimmed,
+                    initialThemeColorId = state.selectedTheme.id,
+                    themeMode = state.themeMode,
+                    baseSettings = baseSettings,
+                    origin = NotebookOrigin.USER_CREATED
+                )
+                createdId = created.id
+
+                repository.commitPendingFirstSearchEntry(
+                    notebookId = created.id,
+                    item = pending.pendingEntity,
+                    type = pending.grammarType
+                )
+
+                val updatedAll = notebookRepository.listAllNotebooks()
+                val active = notebookRepository.getActiveNotebook()
+                val discoveredBackups = runCatching { notebookBackupManager.listAllBackupNotebooks() }
+                    .getOrElse { _uiState.value.backupNotebooks }
+
+                _uiState.update { current ->
+                    val updated = current.copy(
+                        allNotebooks = updatedAll,
+                        activeNotebook = active,
+                        backupNotebooks = discoveredBackups,
+                        selectedHistoryFolderName = if (active.settings.storageFolderUri.isNotBlank()) {
+                            active.settings.storageFolderUri
+                        } else {
+                            "Standard (${active.name})"
+                        },
+                        pendingFirstSearchSave = null,
+                        firstSearchSaveError = null,
+                        isSavingFirstSearchNotebook = false
+                    )
+                    applyGrammarResultToState(
+                        current = updated,
+                        grammarResult = pending.grammarResult,
+                        initialManual = pending.initialManualTranslation,
+                        updatedSelectedModel = pending.usedModelId,
+                        updatedDefaultModel = pending.defaultModelId,
+                        remaining = pending.remainingDailyRequests,
+                        total = pending.totalDailyQuota,
+                        notice = null
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.e("MainViewModel", "Failed saving first search notebook '$trimmed'", t)
+                if (createdId != null) {
+                    runCatching { notebookRepository.deleteNotebookWithResult(createdId) }
+                    runCatching { repository.deleteSearchQueriesForNotebook(createdId) }
+                }
+                runCatching {
+                    notebookRepository.setActiveNotebookId(NotebookRepository.PLACEHOLDER_NOTEBOOK_ID)
+                    repository.reloadRoomWithItems(emptyList())
+                }
+                val revertedAll = runCatching { notebookRepository.listAllNotebooks() }.getOrDefault(emptyList())
+                val revertedActive = runCatching { notebookRepository.getActiveNotebook() }.getOrNull()
+                _uiState.update { current ->
+                    current.copy(
+                        allNotebooks = revertedAll,
+                        activeNotebook = revertedActive,
+                        isSavingFirstSearchNotebook = false,
+                        firstSearchSaveError = AppStrings.get(current.appLanguage).firstSearchSaveFailedError
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissFirstSearchNotebookDialog() {
+        _uiState.update {
+            it.copy(
+                pendingFirstSearchSave = null,
+                firstSearchSaveError = null,
+                isSavingFirstSearchNotebook = false,
+                isSearching = false
+            )
+        }
+    }
+
+    fun clearFirstSearchSaveError() {
+        if (_uiState.value.firstSearchSaveError != null) {
+            _uiState.update { it.copy(firstSearchSaveError = null) }
         }
     }
 
@@ -1553,6 +1783,10 @@ class MainViewModel @JvmOverloads constructor(
     fun handleBackPress(): Boolean {
         val state = _uiState.value
         return when {
+            state.pendingFirstSearchSave != null -> {
+                dismissFirstSearchNotebookDialog()
+                true
+            }
             state.isGrammarTablesOpen -> {
                 onCloseGrammarTables()
                 true
@@ -1923,10 +2157,73 @@ class MainViewModel @JvmOverloads constructor(
     // Notebooks (Notizbücher) Management
     // ==============================================================
 
-    private suspend fun activateNotebookInternal(notebookId: String, closeCreateDialog: Boolean = false) {
+    private suspend fun activateNotebookInternal(notebookId: String?, closeCreateDialog: Boolean = false) {
         repository.clearSessionModelOverride()
-        val historyItems = notebookRepository.loadNotebookHistory(notebookId)
-        notebookRepository.setActiveNotebookId(notebookId)
+        val isPlaceholderTarget = notebookId == null ||
+            notebookRepository.isPlaceholderId(notebookId) ||
+            !notebookRepository.hasSavedNotebooks()
+
+        if (isPlaceholderTarget) {
+            notebookRepository.setActiveNotebookId(NotebookRepository.PLACEHOLDER_NOTEBOOK_ID)
+            val updatedAll = notebookRepository.listAllNotebooks()
+            val placeholder = notebookRepository.getActiveNotebook()
+            repository.reloadRoomWithItems(emptyList())
+
+            val preservedTheme = themePreferences.getSelectedTheme()
+            val preservedMode = themePreferences.getThemeMode()
+            val preservedLanguage = themePreferences.getAppLanguage().ifBlank { "de" }
+            val preservedTranslationLanguage = themePreferences.getTranslationLanguage().ifBlank { "en" }
+            val provider = repository.getSelectedProvider()
+            val effectiveModel = repository.getActiveModel(provider)
+            val effectiveDefaultModel = repository.getDefaultModel(provider).ifBlank { effectiveModel }
+            val modelsForProvider = repository.getAvailableModelsForProvider(provider)
+            val isDefaultMissing = provider == ModelProvider.GEMINI &&
+                repository.isDefaultModelMissingInCatalog(modelsForProvider, provider)
+            val effectiveGeminiKey = repository.getUserEnteredGeminiKey()
+            val effectiveOpenRouterKey = repository.getOpenRouterApiKey()
+            val (remaining, total) = repository.getDailyUsage(provider, effectiveModel)
+            val discoveredBackups = runCatching { notebookBackupManager.listAllBackupNotebooks() }
+                .getOrElse { _uiState.value.backupNotebooks }
+
+            _uiState.update { current ->
+                current.copy(
+                    allNotebooks = updatedAll,
+                    activeNotebook = placeholder,
+                    backupNotebooks = discoveredBackups,
+                    isLoadingBackupNotebooks = false,
+                    isCreateNotebookDialogOpen = if (closeCreateDialog) false else current.isCreateNotebookDialogOpen,
+                    selectedTheme = preservedTheme,
+                    themeMode = preservedMode,
+                    appLanguage = preservedLanguage,
+                    translationLanguage = preservedTranslationLanguage,
+                    selectedProvider = provider,
+                    selectedModel = effectiveModel,
+                    defaultModel = effectiveDefaultModel,
+                    isDefaultModelUnavailable = isDefaultMissing,
+                    availableModels = modelsForProvider,
+                    hasApiKey = repository.isApiKeyConfigured(),
+                    isStartupSettingsLoaded = true,
+                    remainingDailyRequests = remaining,
+                    totalDailyQuota = total,
+                    apiKeyInput = effectiveGeminiKey,
+                    geminiApiKeyInput = effectiveGeminiKey,
+                    openRouterApiKeyInput = effectiveOpenRouterKey,
+                    otherApiKeyInput = effectiveOpenRouterKey,
+                    currentResult = null,
+                    currentGrammarResult = null,
+                    currentManualTranslation = "",
+                    searchQuery = "",
+                    pendingFirstSearchSave = null,
+                    firstSearchSaveError = null,
+                    selectedHistoryFolderName = "Standard (${placeholder.name})"
+                )
+            }
+            return
+        }
+
+        val targetId = notebookId!!
+        val historyItems = notebookRepository.loadNotebookHistory(targetId)
+        notebookRepository.setActiveNotebookId(targetId)
         val updatedAll = notebookRepository.listAllNotebooks()
         val newActive = notebookRepository.getActiveNotebook()
         val settings = newActive.settings
@@ -1997,6 +2294,7 @@ class MainViewModel @JvmOverloads constructor(
                 otherApiKeyInput = effectiveOpenRouterKey,
                 currentResult = null,
                 currentGrammarResult = null,
+                currentManualTranslation = "",
                 searchQuery = "",
                 selectedHistoryFolderName = if (settings.storageFolderUri.isNotBlank()) settings.storageFolderUri else "Standard (${newActive.name})"
             )
@@ -2004,8 +2302,9 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun selectNotebook(notebookId: String) {
+        if (notebookRepository.isPlaceholderId(notebookId)) return
         cancelSearch()
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             try {
                 activateNotebookInternal(notebookId)
             } catch (e: Throwable) {
@@ -2017,57 +2316,134 @@ class MainViewModel @JvmOverloads constructor(
 
     fun createNotebook(name: String, themeColorId: String = "Dunkelblau", themeMode: String = "auto") {
         cancelSearch()
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             try {
-                val currentSettings = _uiState.value.activeNotebook?.settings
+                val active = _uiState.value.activeNotebook
+                val currentSettings = if (active != null && !active.isPlaceholder) active.settings else null
                 val notebook = notebookRepository.createNotebook(
                     name = name,
                     initialThemeColorId = themeColorId,
                     themeMode = themeMode,
-                    baseSettings = currentSettings
+                    baseSettings = currentSettings,
+                    origin = NotebookOrigin.USER_CREATED
                 )
                 activateNotebookInternal(notebook.id, closeCreateDialog = true)
             } catch (e: Throwable) {
                 Log.e("MainViewModel", "Error creating notebook '$name'", e)
+                _uiState.update {
+                    it.copy(notebookOperationError = AppStrings.get(it.appLanguage).firstSearchSaveFailedError)
+                }
             }
         }
     }
 
-    fun renameNotebook(notebookId: String, newName: String) {
+    fun renameNotebook(notebookId: String, newName: String, onSuccess: (() -> Unit)? = null) {
+        val state = _uiState.value
+        val strings = AppStrings.get(state.appLanguage)
         val trimmed = newName.trim()
-        if (trimmed.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        if (trimmed.isBlank()) {
+            _uiState.update { it.copy(renameNotebookError = strings.firstSearchEmptyNameError) }
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
             try {
-                notebookRepository.renameNotebook(notebookId, trimmed)
-                val updatedAll = notebookRepository.listAllNotebooks()
-                val active = notebookRepository.getActiveNotebook()
-                val discoveredBackups = runCatching { notebookBackupManager.listAllBackupNotebooks() }
-                    .getOrElse { _uiState.value.backupNotebooks }
-                _uiState.update {
-                    it.copy(
-                        allNotebooks = updatedAll,
-                        activeNotebook = active,
-                        backupNotebooks = discoveredBackups
-                    )
+                when (val res = notebookRepository.renameNotebookWithResult(notebookId, trimmed)) {
+                    is RenameNotebookResult.Success -> {
+                        val updatedAll = notebookRepository.listAllNotebooks()
+                        val active = notebookRepository.getActiveNotebook()
+                        val discoveredBackups = runCatching { notebookBackupManager.listAllBackupNotebooks() }
+                            .getOrElse { _uiState.value.backupNotebooks }
+                        _uiState.update { current ->
+                            current.copy(
+                                allNotebooks = updatedAll,
+                                activeNotebook = active,
+                                backupNotebooks = discoveredBackups,
+                                renameNotebookError = null,
+                                selectedHistoryFolderName = if (active.id == res.notebook.id && active.settings.storageFolderUri.isBlank()) {
+                                    "Standard (${active.name})"
+                                } else current.selectedHistoryFolderName
+                            )
+                        }
+                        if (onSuccess != null) {
+                            withContext(Dispatchers.Main) { onSuccess() }
+                        }
+                    }
+                    is RenameNotebookResult.DuplicateExists -> {
+                        _uiState.update { current ->
+                            current.copy(
+                                renameNotebookError = AppStrings.get(current.appLanguage).duplicateNotebookNameError(res.requestedName)
+                            )
+                        }
+                    }
+                    RenameNotebookResult.InvalidName -> {
+                        _uiState.update { current ->
+                            current.copy(
+                                renameNotebookError = AppStrings.get(current.appLanguage).firstSearchEmptyNameError
+                            )
+                        }
+                    }
+                    is RenameNotebookResult.NotFound,
+                    is RenameNotebookResult.StorageError -> {
+                        val errMsg = (res as? RenameNotebookResult.StorageError)?.message
+                            ?: AppStrings.get(_uiState.value.appLanguage).firstSearchSaveFailedError
+                        _uiState.update { current ->
+                            current.copy(renameNotebookError = errMsg)
+                        }
+                    }
                 }
             } catch (e: Throwable) {
                 Log.e("MainViewModel", "Error renaming notebook $notebookId to '$newName'", e)
+                _uiState.update { current ->
+                    current.copy(renameNotebookError = AppStrings.get(current.appLanguage).firstSearchSaveFailedError)
+                }
             }
+        }
+    }
+
+    fun clearRenameNotebookError() {
+        if (_uiState.value.renameNotebookError != null) {
+            _uiState.update { it.copy(renameNotebookError = null) }
         }
     }
 
     fun deleteNotebook(notebookId: String) {
         cancelSearch()
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             try {
-                val success = notebookRepository.deleteNotebook(notebookId)
-                if (success) {
-                    val active = notebookRepository.getActiveNotebook()
-                    activateNotebookInternal(active.id)
+                val result = notebookRepository.deleteNotebookWithResult(notebookId)
+                runCatching { repository.deleteSearchQueriesForNotebook(notebookId) }
+
+                val nextActiveId = when (result) {
+                    is DeleteNotebookResult.Success -> result.nextActiveNotebook?.id
+                    is DeleteNotebookResult.StorageError -> result.nextActiveNotebook?.id
+                }
+                activateNotebookInternal(nextActiveId)
+
+                if (result is DeleteNotebookResult.StorageError) {
+                    _uiState.update { current ->
+                        current.copy(
+                            notebookOperationError = AppStrings.get(current.appLanguage).deleteNotebookFailedError
+                        )
+                    }
                 }
             } catch (e: Throwable) {
                 Log.e("MainViewModel", "Error deleting notebook $notebookId", e)
+                runCatching {
+                    val fallbackNext = notebookRepository.getActiveNotebookOrNull()
+                    activateNotebookInternal(fallbackNext?.id)
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        notebookOperationError = AppStrings.get(current.appLanguage).deleteNotebookFailedError
+                    )
+                }
             }
+        }
+    }
+
+    fun dismissNotebookOperationError() {
+        if (_uiState.value.notebookOperationError != null) {
+            _uiState.update { it.copy(notebookOperationError = null) }
         }
     }
 
@@ -2280,7 +2656,8 @@ class MainViewModel @JvmOverloads constructor(
                 val promoted = notebookRepository.promoteBackupSnapshot(
                     displayName = entry.displayName,
                     words = snapshotWords,
-                    importedSettings = snapshotSettings
+                    importedSettings = snapshotSettings,
+                    targetNotebookId = entry.notebookId
                 )
                 val activeHistory = notebookRepository.loadNotebookHistoryLocalOnly(promoted.id)
                 repository.reloadRoomWithItems(activeHistory)
@@ -2723,11 +3100,15 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun saveActiveNotebookSettings(settings: NotebookSettings) {
+        val active = _uiState.value.activeNotebook
+        if (active == null || active.isPlaceholder || notebookRepository.isPlaceholderId(active.id)) {
+            return
+        }
         _uiState.update { current ->
-            val updatedActive = current.activeNotebook?.copy(settings = settings)
+            val updatedActive = current.activeNotebook?.takeIf { !it.isPlaceholder }?.copy(settings = settings)
             if (updatedActive != null) current.copy(activeNotebook = updatedActive) else current
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             notebookRepository.saveActiveSettings(settings)
         }
     }

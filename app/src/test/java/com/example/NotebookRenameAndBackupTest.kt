@@ -46,7 +46,7 @@ class NotebookRenameAndBackupTest {
         backupManager = NotebookBackupManager(application, notebookRepository)
         notebookRepository.backupManager = backupManager
 
-        val active = notebookRepository.getActiveNotebook()
+        val active = notebookRepository.createNotebook("Standard")
         val second = notebookRepository.createNotebook("Second")
         val secondOnly = WordHistoryEntity(id = 1, word = "Schule", type = "Nomen")
         assertTrue(notebookRepository.appendOrUpdateItemInNotebook(second.id, secondOnly))
@@ -82,10 +82,13 @@ class NotebookRenameAndBackupTest {
     fun testRenameDefaultNotebookNeverCrashes() {
         val initialActive = notebookRepository.getActiveNotebook()
         assertNotNull(initialActive)
-        assertEquals("Allgemein", initialActive.id)
+        assertTrue(initialActive.isPlaceholder)
+        assertEquals("Deklo", initialActive.name)
 
-        // 1. Rename default notebook to a new name
-        val renamed = notebookRepository.renameNotebook("Allgemein", "Mein Neues Notizbuch")
+        val created = notebookRepository.createNotebook("Standard")
+
+        // 1. Rename created notebook to a new name
+        val renamed = notebookRepository.renameNotebook(created.id, "Mein Neues Notizbuch")
         assertNotNull(renamed)
         assertEquals("Mein Neues Notizbuch", renamed.name)
 
@@ -163,6 +166,7 @@ class NotebookRenameAndBackupTest {
             rawJsonResult = "{}"
         )
 
+        notebookRepository.createNotebook("Standard")
         // Add entry
         notebookRepository.appendOrUpdateItemInActiveHistory(item)
 
@@ -234,7 +238,9 @@ class NotebookRenameAndBackupTest {
             rawJsonResult = "{}"
         )
 
+        notebookRepository.createNotebook("Standard")
         // Add both entries
+        notebookRepository.createNotebook("Standard")
         notebookRepository.appendOrUpdateItemInActiveHistory(item1)
         notebookRepository.appendOrUpdateItemInActiveHistory(item2)
 
@@ -309,6 +315,7 @@ class NotebookRenameAndBackupTest {
             rawJsonResult = "{}"
         )
 
+        notebookRepository.createNotebook("Standard")
         // Add items: mirrored to primary and backup
         notebookRepository.appendOrUpdateItemInActiveHistory(item1)
         notebookRepository.appendOrUpdateItemInActiveHistory(item2)
@@ -377,6 +384,7 @@ class NotebookRenameAndBackupTest {
             rawJsonResult = "{}"
         )
 
+        notebookRepository.createNotebook("Standard")
         // Adding entry should not crash even if one location is unreachable
         notebookRepository.appendOrUpdateItemInActiveHistory(item)
 
@@ -526,19 +534,20 @@ class NotebookRenameAndBackupTest {
         assertFalse("Legacy root notebook file should be cleaned from root", legacyRootNotebook.exists())
         assertFalse("Legacy root history.json should be cleaned from root", legacyRootHistory.exists())
 
-        // Verify migrated files exist in Notebooks/ and System_Backups/
-        val migratedNotebookFile = File(notebookRepository.getNotebooksDirectory(), "Notebook_C1_Kurs.json")
-        assertTrue("Migrated Notebook_C1_Kurs.json must exist in Notebooks/", migratedNotebookFile.exists())
+        // Stale root notebook JSON must NOT be promoted into active Notebooks/ automatically
+        val notebooksDirFile = File(notebookRepository.getNotebooksDirectory(), "Notebook_C1_Kurs.json")
+        assertFalse("Stale root file must not automatically become active Notebook_C1_Kurs.json", notebooksDirFile.exists())
 
-        val archivedNotebookBackup = File(notebookRepository.getSystemBackupsDirectory(), "C1_Kurs.json")
-        assertTrue("Archived C1_Kurs.json must exist in System_Backups/", archivedNotebookBackup.exists())
+        val quarantineDir = File(notebookRepository.getSystemBackupsDirectory(), NotebookRepository.RECOVERED_PHANTOMS_SUBFOLDER)
+        val quarantinedFiles = quarantineDir.listFiles()?.filter { it.name.contains("C1_Kurs.json") }.orEmpty()
+        assertTrue("Unique entries from stale root JSON must be preserved in Recovered_Phantoms", quarantinedFiles.isNotEmpty())
 
         val migratedSysHistory = File(notebookRepository.getSystemBackupsDirectory(), "history.json")
         assertTrue("Migrated history.json must exist in System_Backups/", migratedSysHistory.exists())
 
-        // Verify C1_Kurs is listed with clean in-app display name "C1_Kurs"
+        // Verify C1_Kurs was NOT auto-activated as a phantom notebook
         val allNotebooks = notebookRepository.listAllNotebooks()
-        assertTrue(allNotebooks.any { it.name == "C1_Kurs" })
+        assertFalse(allNotebooks.any { it.name == "C1_Kurs" })
     }
 
     @Test
@@ -669,6 +678,7 @@ class NotebookRenameAndBackupTest {
 
         val word1 = WordHistoryEntity(id = 701L, word = "Sonne", type = "Nomen", data = "{}", timestamp = 1000L, rawJsonResult = "{}")
         val word2 = WordHistoryEntity(id = 702L, word = "schreiben", type = "Verb", data = "{}", timestamp = 2000L, rawJsonResult = "{}")
+        notebookRepository.createNotebook("Standard")
         notebookRepository.appendOrUpdateItemInActiveHistory(word1)
         notebookRepository.appendOrUpdateItemInActiveHistory(word2)
 
@@ -745,6 +755,7 @@ class NotebookRenameAndBackupTest {
         backupManager = NotebookBackupManager(application, notebookRepository)
         notebookRepository.backupManager = backupManager
 
+        notebookRepository.createNotebook("Standard")
         // Add 3 entries
         val w1 = WordHistoryEntity(id = 801L, word = "Schule", type = "Nomen", data = "{}", timestamp = 1000L, rawJsonResult = "{}")
         val w2 = WordHistoryEntity(id = 802L, word = "lernen", type = "Verb", data = "{}", timestamp = 2000L, rawJsonResult = "{}")
@@ -790,13 +801,15 @@ class NotebookRenameAndBackupTest {
 
     @Test
     fun testPrimaryDirectoryDeduplicationMergesWordsAndPreventsDuplicateCards() {
-        notebookRepository.ensureInitialized()
         val root = notebookRepository.getRootDirectory()
         val unprefixed = File(root, "A1.1").apply { mkdirs() }
         val prefixed = File(root, "Notebook_A1.1").apply { mkdirs() }
 
         File(unprefixed, NotebookRepository.SETTINGS_FILE_NAME).writeText(
-            com.example.data.notebook.NotebookSettings(notebookName = "A1.1").toJson()
+            com.example.data.notebook.NotebookSettings(
+                notebookName = "A1.1",
+                origin = com.example.data.notebook.NotebookOrigin.USER_CREATED
+            ).toJson()
         )
         File(unprefixed, NotebookRepository.HISTORY_FILE_NAME).writeText(
             """[{"id":1,"word":"Apfel","type":"Nomen","data":"{}","timestamp":1000}]"""
@@ -809,17 +822,24 @@ class NotebookRenameAndBackupTest {
             """[{"id":2,"word":"Birne","type":"Nomen","data":"{}","timestamp":2000}]"""
         )
 
-        // Run migration / consolidation
+        // Run upgrade & phantom cleanup
         notebookRepository.migrateLegacyStorageIfNeeded()
 
         val allNotebooks = notebookRepository.listAllNotebooks()
         val a11Notebooks = allNotebooks.filter { it.name.equals("A1.1", ignoreCase = true) }
         assertEquals("Primary list must show only ONE A1.1 notebook card", 1, a11Notebooks.size)
 
-        val mergedWords = notebookRepository.loadNotebookHistoryLocalOnly(a11Notebooks.first().id)
-        assertEquals("Both Apfel and Birne must be preserved during consolidation", 2, mergedWords.size)
-        assertTrue(mergedWords.any { it.word == "Apfel" })
-        assertTrue(mergedWords.any { it.word == "Birne" })
+        // User's original A1.1 retains its own entry without silently merging/overwriting
+        val userWords = notebookRepository.loadNotebookHistoryLocalOnly(a11Notebooks.first().id)
+        assertEquals(listOf("Apfel"), userWords.map { it.word })
+
+        // Mirror phantom folder with unique entry 'Birne' is preserved safely in Recovered_Phantoms, not lost
+        assertFalse(prefixed.exists())
+        val quarantineDir = File(notebookRepository.getSystemBackupsDirectory(), NotebookRepository.RECOVERED_PHANTOMS_SUBFOLDER)
+        val quarantined = quarantineDir.listFiles()?.filter { it.isDirectory && it.name.contains("Notebook_A1.1") }.orEmpty()
+        assertTrue("Mirror phantom unique data must be quarantined recoverably", quarantined.isNotEmpty())
+        val quarantinedHistory = File(quarantined.first(), NotebookRepository.HISTORY_FILE_NAME).readText()
+        assertTrue(quarantinedHistory.contains("Birne"))
     }
 
     @Test
@@ -875,7 +895,8 @@ class NotebookRenameAndBackupTest {
             """.trimIndent()
         )
 
-        // Also seed a System_Backups snapshot for active Allgemein
+        notebookRepository.createNotebook("Studium")
+        // Also seed a System_Backups snapshot for active Studium
         val w1 = WordHistoryEntity(id = 903L, word = "Fenster", type = "Nomen", data = "{}", timestamp = 3000L, rawJsonResult = "{}")
         notebookRepository.appendOrUpdateItemInActiveHistory(w1)
 
@@ -884,7 +905,7 @@ class NotebookRenameAndBackupTest {
             "Should discover snapshot from System_Backups/",
             discovered.any {
                 it.sourceType == com.example.data.notebook.BackupNotebookSourceType.SYSTEM_BACKUP &&
-                    it.displayName == "Allgemein"
+                    it.displayName == "Studium"
             }
         )
         val extEntry = discovered.find {
@@ -921,9 +942,14 @@ class NotebookRenameAndBackupTest {
             themeColorId = "Smaragd",
             themeMode = "dark"
         )
-        notebookRepository.saveNotebookSettings("Allgemein", baseSettings)
+        val firstNb = notebookRepository.createNotebook(
+            name = "Allgemein",
+            initialThemeColorId = "Smaragd",
+            themeMode = "dark",
+            baseSettings = baseSettings
+        )
 
-        // Create a new notebook with parenthetical suffix or duplicate name
+        // Create a new notebook with parenthetical suffix and another duplicate name
         val created1 = notebookRepository.createNotebook(
             name = "Kapitel (1)",
             initialThemeColorId = "Smaragd",
@@ -937,17 +963,17 @@ class NotebookRenameAndBackupTest {
             baseSettings = baseSettings
         )
 
-        // Verify inherited settings balance
+        // Verify inherited settings & leading duplicate prefix
         assertEquals("OpenRouter", created1.settings.selectedProvider)
         assertEquals("ar", created1.settings.appLanguage)
-        assertEquals("Allgemein 2", created2.name)
+        assertEquals("2 · Allgemein", created2.name)
 
-        // Now switch active notebook back to "Allgemein"
-        notebookRepository.setActiveNotebookId("Allgemein")
+        // Now switch active notebook back to first "Allgemein" by its stable ID
+        notebookRepository.setActiveNotebookId(firstNb.id)
 
         val allAfterSwitch = notebookRepository.listAllNotebooks()
         assertTrue("Kapitel (1) must remain in Primary notebooks after switching active notebook", allAfterSwitch.any { it.name == "Kapitel (1)" })
-        assertTrue("Allgemein 2 must remain in Primary notebooks after switching active notebook", allAfterSwitch.any { it.name == "Allgemein 2" })
+        assertTrue("2 · Allgemein must remain in Primary notebooks after switching active notebook", allAfterSwitch.any { it.name == "2 · Allgemein" })
         assertTrue("Allgemein must remain in Primary notebooks", allAfterSwitch.any { it.name == "Allgemein" })
 
         // Verify Reserve (System_Backups) also immediately has snapshots for the newly created notebooks
@@ -959,27 +985,30 @@ class NotebookRenameAndBackupTest {
     }
 
     @Test
-    fun testDeleteAnyNotebookAndLastNotebookRecreatesEmptyAllgemein() = kotlinx.coroutines.runBlocking {
-        // Add a word to Allgemein so it's non-empty
+    fun testDeleteAnyNotebookAndLastNotebookReturnsToEmptyDekloPlaceholder() = kotlinx.coroutines.runBlocking {
+        // Create a real notebook and add a word
+        val created = notebookRepository.createNotebook("Alpha")
         val word = WordHistoryEntity(id = 999L, word = "Freiheit", type = "Nomen", data = "{}", timestamp = 1000L, rawJsonResult = "{}")
-        notebookRepository.appendOrUpdateItemInActiveHistory(word)
+        assertTrue(notebookRepository.appendOrUpdateItemInActiveHistory(word))
         assertEquals(1, notebookRepository.loadActiveHistory().size)
 
-        // Ensure only 1 notebook exists
+        // Ensure only 1 saved notebook exists
         val initialNotebooks = notebookRepository.listAllNotebooks()
         assertEquals(1, initialNotebooks.size)
-        assertEquals("Allgemein", initialNotebooks.first().id)
+        assertEquals(created.id, initialNotebooks.first().id)
 
         // Delete the last remaining notebook
-        val deleted = notebookRepository.deleteNotebook("Allgemein")
+        val deleted = notebookRepository.deleteNotebook(created.id)
         assertTrue("Deleting the last remaining notebook must succeed", deleted)
 
-        // Verify a fresh empty default "Allgemein" notebook was automatically created and activated
+        // Verify zero saved notebooks remain and the active display notebook returns to empty "Deklo" placeholder
         val remaining = notebookRepository.listAllNotebooks()
-        assertEquals(1, remaining.size)
-        assertEquals("Allgemein", remaining.first().name)
-        assertEquals(0, remaining.first().wordCount)
-        assertTrue("Recreated default notebook must be empty", notebookRepository.loadActiveHistory().isEmpty())
+        assertTrue("No saved notebooks should remain after deleting the last one", remaining.isEmpty())
+        val placeholder = notebookRepository.getActiveNotebook()
+        assertTrue("Active display notebook must be the Deklo placeholder", placeholder.isPlaceholder)
+        assertEquals("Deklo", placeholder.name)
+        assertEquals(0, placeholder.wordCount)
+        assertTrue("Placeholder active history must be empty", notebookRepository.loadActiveHistory().isEmpty())
     }
 }
 

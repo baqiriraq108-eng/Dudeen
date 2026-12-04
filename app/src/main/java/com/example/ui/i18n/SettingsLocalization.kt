@@ -37,11 +37,22 @@ enum class AppLanguage(
     }
 }
 
+class NotebookSystemStrings(
+    val saveAction: String,
+    val firstSearchNameTitle: String,
+    val firstSearchNamePrompt: String,
+    val firstSearchEmptyNameError: String,
+    val firstSearchSaveFailedError: String,
+    val duplicateNotebookNameError: (name: String) -> String,
+    val deleteNotebookFailedError: String
+)
+
 /**
  * Comprehensive strings dictionary for the entire application interface, settings, and dialogs.
  */
 class SettingsStrings(
     val language: AppLanguage,
+    private val notebookSystemStrings: NotebookSystemStrings,
 
     // Common actions
     val confirm: String,
@@ -317,6 +328,13 @@ class SettingsStrings(
     val voiceSearchPromptEnglish: String,
     val voiceSearchNotAvailable: String
 ) {
+    val saveAction: String get() = notebookSystemStrings.saveAction
+    val firstSearchNameTitle: String get() = notebookSystemStrings.firstSearchNameTitle
+    val firstSearchNamePrompt: String get() = notebookSystemStrings.firstSearchNamePrompt
+    val firstSearchEmptyNameError: String get() = notebookSystemStrings.firstSearchEmptyNameError
+    val firstSearchSaveFailedError: String get() = notebookSystemStrings.firstSearchSaveFailedError
+    val duplicateNotebookNameError: (name: String) -> String get() = notebookSystemStrings.duplicateNotebookNameError
+    val deleteNotebookFailedError: String get() = notebookSystemStrings.deleteNotebookFailedError
     fun wordsCount(count: Int): String = when (language) {
         AppLanguage.DE -> "$count Wörter"
         AppLanguage.EN -> if (count == 1) "1 word" else "$count words"
@@ -856,6 +874,15 @@ class SettingsStrings(
 object AppStrings {
     private val DE_STRINGS = SettingsStrings(
         language = AppLanguage.DE,
+        notebookSystemStrings = NotebookSystemStrings(
+            saveAction = "Speichern",
+            firstSearchNameTitle = "Notizbuch benennen",
+            firstSearchNamePrompt = "Bevor der erste Eintrag gespeichert wird, geben Sie bitte einen Namen für das Notizbuch ein:",
+            firstSearchEmptyNameError = "Bitte geben Sie einen gültigen Notizbuchnamen ein.",
+            firstSearchSaveFailedError = "Notizbuch konnte nicht gespeichert werden.",
+            duplicateNotebookNameError = { name -> "Ein Notizbuch mit dem Namen \"$name\" existiert bereits." },
+            deleteNotebookFailedError = "Notizbuch konnte nicht vollständig aus dem Speicher gelöscht werden."
+        ),
         confirm = "Bestätigen",
         cancel = "Abbrechen",
         save = "Bestätigen",
@@ -1121,6 +1148,15 @@ object AppStrings {
 
     private val EN_STRINGS = SettingsStrings(
         language = AppLanguage.EN,
+        notebookSystemStrings = NotebookSystemStrings(
+            saveAction = "Save",
+            firstSearchNameTitle = "Name notebook",
+            firstSearchNamePrompt = "Before saving your first entry, enter a name for your notebook:",
+            firstSearchEmptyNameError = "Please enter a valid notebook name.",
+            firstSearchSaveFailedError = "Could not save the notebook.",
+            duplicateNotebookNameError = { name -> "A notebook named $name already exists." },
+            deleteNotebookFailedError = "Could not delete the notebook from storage."
+        ),
         confirm = "Confirm",
         cancel = "Cancel",
         save = "Confirm",
@@ -1386,6 +1422,15 @@ object AppStrings {
 
     private val AR_STRINGS = SettingsStrings(
         language = AppLanguage.AR,
+        notebookSystemStrings = NotebookSystemStrings(
+            saveAction = "حفظ",
+            firstSearchNameTitle = "تسمية دفتر الملاحظات",
+            firstSearchNamePrompt = "قبل حفظ أول إدخال، أدخل اسماً لدفتر الملاحظات:",
+            firstSearchEmptyNameError = "يرجى إدخال اسم صالح للدفتر.",
+            firstSearchSaveFailedError = "تعذّر حفظ دفتر الملاحظات.",
+            duplicateNotebookNameError = { name -> "يوجد بالفعل دفتر ملاحظات بالاسم \"$name\"." },
+            deleteNotebookFailedError = "تعذّر حذف الدفتر بالكامل من وحدة التخزين."
+        ),
         confirm = "تأكيد",
         cancel = "إلغاء",
         save = "تأكيد",

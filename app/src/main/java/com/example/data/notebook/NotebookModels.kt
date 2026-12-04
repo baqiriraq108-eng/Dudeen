@@ -2,12 +2,28 @@ package com.example.data.notebook
 
 import org.json.JSONObject
 
+enum class NotebookOrigin {
+    USER_CREATED,
+    IMPORTED,
+    BACKUP_PROMOTED,
+    LEGACY_PRESERVED,
+    APP_PLACEHOLDER;
+
+    companion object {
+        fun fromString(raw: String?): NotebookOrigin? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            return entries.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }
+        }
+    }
+}
+
 /**
  * Settings specific to an individual learning notebook (Notizbuch).
- * Persisted in Documents/Deklination/Notizbücher/<NotebookFolder>/settings.json
+ * Persisted in Documents/Deklination/System_Backups/Notizbücher/<NotebookFolder>/settings.json
  */
 data class NotebookSettings(
-    val notebookName: String = "Allgemein",
+    val notebookName: String = "Deklo",
     val themeColorId: String = "Dunkelblau",
     val themeMode: String = "auto", // "auto", "light", "dark"
     val selectedProvider: String = "GEMINI",
@@ -24,11 +40,13 @@ data class NotebookSettings(
     val fontFamilyName: String = "Roboto",
     val storageFolderUri: String = "",
     val appLanguage: String = "de",
-    val translationLanguage: String = "en"
+    val translationLanguage: String = "en",
+    val origin: NotebookOrigin = NotebookOrigin.USER_CREATED
 ) {
     fun toJson(): String {
         val root = JSONObject()
         root.put("notebookName", notebookName)
+        root.put("origin", origin.name)
         root.put("appLanguage", appLanguage)
         root.put("translationLanguage", translationLanguage)
 
@@ -90,12 +108,21 @@ data class NotebookSettings(
     }
 
     companion object {
+        fun parseExplicitOrigin(jsonString: String): NotebookOrigin? {
+            return try {
+                val root = JSONObject(jsonString)
+                NotebookOrigin.fromString(root.optString("origin", ""))
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         /**
          * Parses settings from an exported settings object.
          * Handles both flat export schema and nested settings.json schema.
          * Guarantees API keys and device storage URIs remain blank.
          */
-        fun parseFromExportSettingsJson(obj: JSONObject, fallbackName: String = "Allgemein"): NotebookSettings {
+        fun parseFromExportSettingsJson(obj: JSONObject, fallbackName: String = "Deklo"): NotebookSettings {
             return try {
                 if (obj.has("theme") || obj.has("ai")) {
                     // Nested format (from raw settings.json)
@@ -125,7 +152,8 @@ data class NotebookSettings(
                         headerColorHex = obj.optString("headerColorHex", "#1E3A8A"),
                         fontFamilyName = obj.optString("fontFamilyName", "Roboto"),
                         appLanguage = obj.optString("appLanguage", "de"),
-                        translationLanguage = obj.optString("translationLanguage", "en")
+                        translationLanguage = obj.optString("translationLanguage", "en"),
+                        origin = NotebookOrigin.fromString(obj.optString("origin", "")) ?: NotebookOrigin.IMPORTED
                     )
                 }
             } catch (e: Exception) {
@@ -133,10 +161,11 @@ data class NotebookSettings(
             }
         }
 
-        fun fromJson(jsonString: String, fallbackName: String = "Allgemein"): NotebookSettings {
+        fun fromJson(jsonString: String, fallbackName: String = "Deklo"): NotebookSettings {
             return try {
                 val root = JSONObject(jsonString)
                 val notebookName = root.optString("notebookName", fallbackName)
+                val origin = NotebookOrigin.fromString(root.optString("origin", "")) ?: NotebookOrigin.USER_CREATED
 
                 val themeObj = root.optJSONObject("theme")
                 val themeColorId = themeObj?.optString("selectedColor", "Schiefer")
@@ -194,7 +223,8 @@ data class NotebookSettings(
                     fontFamilyName = fontFamilyName,
                     storageFolderUri = storageFolderUri,
                     appLanguage = appLanguage,
-                    translationLanguage = translationLanguage
+                    translationLanguage = translationLanguage,
+                    origin = origin
                 )
             } catch (e: Exception) {
                 NotebookSettings(notebookName = fallbackName)
@@ -207,12 +237,32 @@ data class NotebookSettings(
  * Representation of a Notebook (autonomous study workbook).
  */
 data class Notebook(
-    val id: String, // Directory name under Documents/Deklination/Notizbücher/
+    val id: String, // Stable internal ID / Directory name under Documents/Deklination/System_Backups/Notizbücher/
     val name: String, // Display name
     val lastModified: Long,
     val wordCount: Int = 0,
-    val settings: NotebookSettings = NotebookSettings(notebookName = name)
+    val settings: NotebookSettings = NotebookSettings(notebookName = name),
+    val isPlaceholder: Boolean = false,
+    val origin: NotebookOrigin = settings.origin
 )
+
+sealed class RenameNotebookResult {
+    data class Success(val notebook: Notebook) : RenameNotebookResult()
+    data class DuplicateExists(val requestedName: String) : RenameNotebookResult()
+    object InvalidName : RenameNotebookResult()
+    data class NotFound(val notebookId: String) : RenameNotebookResult()
+    data class StorageError(val message: String, val cause: Throwable? = null) : RenameNotebookResult()
+}
+
+sealed class DeleteNotebookResult {
+    data class Success(val deletedId: String, val nextActiveNotebook: Notebook?) : DeleteNotebookResult()
+    data class StorageError(
+        val deletedId: String,
+        val nextActiveNotebook: Notebook?,
+        val message: String,
+        val cause: Throwable? = null
+    ) : DeleteNotebookResult()
+}
 
 /**
  * Encapsulates a parsed notebook package from an export file.

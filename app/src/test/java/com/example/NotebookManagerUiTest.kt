@@ -93,7 +93,7 @@ class NotebookManagerUiTest {
                     onDismiss = {},
                     onSelectNotebook = {},
                     onCreateNotebook = {},
-                    onRenameNotebook = { _, _ -> },
+                    onRenameNotebook = { _, _, onSuccess -> onSuccess() },
                     onDeleteNotebook = {},
                     onExportJson = {},
                     onImportJson = {},
@@ -131,7 +131,7 @@ class NotebookManagerUiTest {
         composeTestRule.onNodeWithContentDescription("Reserve").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Backup").assertIsDisplayed()
 
-        composeTestRule.onNodeWithText("Notizbücher").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Notizbücher").assertIsDisplayed()
         composeTestRule.onNodeWithText("Backups").assertDoesNotExist()
         composeTestRule.onNodeWithText("Export").assertDoesNotExist()
         composeTestRule.onNodeWithText("Primär").assertDoesNotExist()
@@ -186,32 +186,25 @@ class NotebookManagerUiTest {
     fun testMainScreenNotebookDropdownTwoTabsAndImmediateBackupFolderActivation() {
         val mixedNotebooks = listOf(
             Notebook(
-                id = "A1.2",
+                id = "nb_a12",
                 name = "A1.2",
                 lastModified = 1_700_000_100_000L,
                 wordCount = 410,
                 settings = NotebookSettings(notebookName = "A1.2")
             ),
             Notebook(
-                id = "A1.1_1",
-                name = "A1.1_1",
+                id = "nb_a11_2",
+                name = "2 · A1.1",
                 lastModified = 1_700_000_200_000L,
                 wordCount = 805,
-                settings = NotebookSettings(notebookName = "A1.1_1")
+                settings = NotebookSettings(notebookName = "2 · A1.1")
             ),
             Notebook(
-                id = "A1.1",
+                id = "nb_a11",
                 name = "A1.1",
                 lastModified = 1_700_000_500_000L,
                 wordCount = 805,
                 settings = NotebookSettings(notebookName = "A1.1")
-            ),
-            Notebook(
-                id = "A1.2_1",
-                name = "A1.2_1",
-                lastModified = 1_700_000_050_000L,
-                wordCount = 410,
-                settings = NotebookSettings(notebookName = "A1.2_1")
             )
         )
 
@@ -267,11 +260,10 @@ class NotebookManagerUiTest {
         composeTestRule.onNodeWithTag("dropdown_tab_primary").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dropdown_tab_backup").assertIsDisplayed()
 
-        // Verify canonical primary notebooks are displayed while duplicate _1 entries are filtered out
-        composeTestRule.onNodeWithTag("dropdown_notebook_item_A1.1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dropdown_notebook_item_A1.2").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dropdown_notebook_item_A1.1_1").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("dropdown_notebook_item_A1.2_1").assertDoesNotExist()
+        // Verify all distinct primary notebooks (including intentional "2 · A1.1") are displayed
+        composeTestRule.onNodeWithTag("dropdown_notebook_item_nb_a11").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dropdown_notebook_item_nb_a11_2").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dropdown_notebook_item_nb_a12").assertIsDisplayed()
 
         // Record initial dropdown & list container dimensions on Primary tab (2 primary items vs 1 backup item)
         val initialMenuSize = composeTestRule.onNodeWithTag("notebook_switcher_dropdown_menu", useUnmergedTree = true).fetchSemanticsNode().size
@@ -379,7 +371,7 @@ class NotebookManagerUiTest {
                     onDismiss = {},
                     onSelectNotebook = {},
                     onCreateNotebook = {},
-                    onRenameNotebook = { _, _ -> },
+                    onRenameNotebook = { _, _, onSuccess -> onSuccess() },
                     onDeleteNotebook = { deletedPrimaryId = it },
                     onExportJson = {},
                     onImportJson = {},
